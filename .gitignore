@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+.env.*
+backend/data/*.json
+.DS_Store
+*.log
+preview/
+chrome-profile/

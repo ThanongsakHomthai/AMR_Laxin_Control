@@ -1,0 +1,460 @@
+import { useEffect, useState } from "react";
+import {
+  emptyIoState,
+  catalogFromDeviceIo,
+  emptyMapsFromCatalog,
+  mergeIoMaps,
+  OPERATION_TYPES,
+  RCS_TASK_FIELDS,
+  TASK_CHAIN_FIELDS,
+  TASK_TEMPLATES,
+  buildTypePayload,
+  cloneTemplateForm,
+  cycleIoState,
+  getTaskTemplate,
+  isIoChosen,
+} from "@marco/shared";
+import { getDeviceIo, listDevices } from "@/services/iotService.js";
+
+function RemoveButton({ id }) {
+  return (
+    <button className="block-remove" type="button" data-remove={id} aria-label="ลบ">
+      ×
+    </button>
+  );
+}
+
+function toggleCollapsed(block, onChange) {
+  onChange({
+    ...block,
+    payload: { ...block.payload, collapsed: !block.payload?.collapsed },
+  });
+}
+
+function FoldHeader({ block, onChange, title, summary }) {
+  const collapsed = Boolean(block.payload?.collapsed);
+  return (
+    <header className="fold-head">
+      <button
+        type="button"
+        className="fold-toggle"
+        aria-expanded={!collapsed}
+        title={collapsed ? "ขยาย" : "พับ"}
+        onPointerDown={(event) => event.stopPropagation()}
+        onMouseDown={(event) => event.stopPropagation()}
+        onClick={() => toggleCollapsed(block, onChange)}
+      >
+        <span className={"fold-chevron" + (collapsed ? " is-collapsed" : "")} aria-hidden="true" />
+        <span>{title}</span>
+      </button>
+      {collapsed ? <span className="fold-summary">{summary}</span> : null}
+      <RemoveButton id={block.id} />
+    </header>
+  );
+}
+
+function FieldInput({ field, value, onChange }) {
+  if (field.type === "taskType") {
+    return (
+      <select value={value || "O0"} onChange={(event) => onChange(event.target.value)}>
+        {OPERATION_TYPES.map((item) => (
+          <option key={item.code} value={item.code}>
+            {item.code} — {item.label}
+          </option>
+        ))}
+      </select>
+    );
+  }
+
+  return (
+    <input
+      type={field.type === "number" ? "number" : "text"}
+      value={value ?? ""}
+      onChange={(event) => {
+        const next = event.target.value;
+        if (field.type === "number") {
+          onChange(next === "" ? "" : Number(next));
+          return;
+        }
+        onChange(next);
+      }}
+      placeholder={field.label}
+    />
+  );
+}
+
+export function MainBlock({ block, onChange }) {
+  return (
+    <div className="prog-block kind-main">
+      <header>
+        <span>Main</span>
+        <RemoveButton id={block.id} />
+      </header>
+      <input
+        value={block.payload.title || ""}
+        onChange={(event) => onChange({ ...block, payload: { ...block.payload, title: event.target.value } })}
+        placeholder="ชื่อหัวข้อโปรแกรม"
+        draggable={false}
+        onPointerDown={(event) => event.stopPropagation()}
+        onMouseDown={(event) => event.stopPropagation()}
+      />
+    </div>
+  );
+}
+
+export function TaskBlock({ block, onChange }) {
+  const collapsed = Boolean(block.payload?.collapsed);
+  return (
+    <div className={"prog-block kind-task" + (collapsed ? " is-collapsed" : "")}>
+      <FoldHeader
+        block={block}
+        onChange={onChange}
+        title="Task"
+        summary={block.payload.name || "Task"}
+      />
+      {collapsed ? null : (
+        <input
+          className="task-name-input"
+          value={block.payload.name || ""}
+          draggable={false}
+          onPointerDown={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+          onChange={(event) => onChange({ ...block, payload: { ...block.payload, name: event.target.value } })}
+          placeholder="ชื่อชุดงาน"
+        />
+      )}
+    </div>
+  );
+}
+
+function NamedHolderBlock({ block, onChange, title, placeholder }) {
+  const collapsed = Boolean(block.payload?.collapsed);
+  return (
+    <div className={`prog-block kind-${block.kind}` + (collapsed ? " is-collapsed" : "")}>
+      <FoldHeader
+        block={block}
+        onChange={onChange}
+        title={title}
+        summary={block.payload.name || title}
+      />
+      {collapsed ? null : (
+        <input
+          className="task-name-input"
+          value={block.payload.name || ""}
+          draggable={false}
+          onPointerDown={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+          onChange={(event) => onChange({ ...block, payload: { ...block.payload, name: event.target.value } })}
+          placeholder={placeholder}
+        />
+      )}
+    </div>
+  );
+}
+
+export function SetBlock({ block, onChange }) {
+  return <NamedHolderBlock block={block} onChange={onChange} title="Set" placeholder="ชื่อ Set" />;
+}
+
+export function WaitBlock({ block, onChange }) {
+  return <NamedHolderBlock block={block} onChange={onChange} title="Wait" placeholder="ชื่อ Wait" />;
+}
+
+export function PositionBlock({ block, onChange }) {
+  return (
+    <div className="prog-block kind-position">
+      <header>
+        <span>Position</span>
+        <RemoveButton id={block.id} />
+      </header>
+      <input
+        value={block.payload.value || ""}
+        onChange={(event) => onChange({ ...block, payload: { value: event.target.value } })}
+        placeholder="กรอกจุด เช่น A-12 / P01"
+      />
+    </div>
+  );
+}
+
+export function TypeBlock({ block, onChange }) {
+  const templateId = block.payload.templateId || "";
+  const template = templateId ? TASK_TEMPLATES.find((item) => item.id === templateId) : null;
+  const taskChain = block.payload.taskChain || {};
+  const tasks = block.payload.tasks || [];
+
+  function selectTemplate(id) {
+    if (!id) {
+      onChange({ ...block, payload: { code: "O0" } });
+      return;
+    }
+    const next = getTaskTemplate(id);
+    onChange({ ...block, payload: buildTypePayload(next, cloneTemplateForm(next)) });
+  }
+
+  function setChain(key, value) {
+    onChange({
+      ...block,
+      payload: buildTypePayload(template, {
+        taskChain: { ...taskChain, [key]: value },
+        tasks,
+      }),
+    });
+  }
+
+  function setTask(index, key, value) {
+    onChange({
+      ...block,
+      payload: buildTypePayload(template, {
+        taskChain,
+        tasks: tasks.map((task, i) => (i === index ? { ...task, [key]: value } : task)),
+      }),
+    });
+  }
+
+  return (
+    <div className="prog-block kind-type">
+      <header>
+        <span>Type</span>
+        <RemoveButton id={block.id} />
+      </header>
+      <select
+        value={templateId}
+        onChange={(event) => selectTemplate(event.target.value)}
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        <option value="">เลือก Task</option>
+        {TASK_TEMPLATES.map((item) => (
+          <option key={item.id} value={item.id}>
+            {item.label}
+          </option>
+        ))}
+      </select>
+
+      {template ? (
+        <div className="type-details" onPointerDown={(event) => event.stopPropagation()}>
+          <div className="type-detail-group">
+            <h4>taskChain</h4>
+            {TASK_CHAIN_FIELDS.filter((field) => template.chainFields.includes(field.key)).map((field) => (
+              <label key={field.key} className="type-field">
+                <span>{field.label}</span>
+                <FieldInput
+                  field={field}
+                  value={taskChain[field.key]}
+                  onChange={(value) => setChain(field.key, value)}
+                />
+              </label>
+            ))}
+          </div>
+
+          {tasks.map((task, index) => (
+            <div key={`${templateId}-${index}`} className="type-detail-group">
+              <h4>
+                tasks[{index}]
+                {template.taskNames?.[index] ? ` · ${template.taskNames[index]}` : ""}
+              </h4>
+              {RCS_TASK_FIELDS.map((field) => (
+                <label key={field.key} className="type-field">
+                  <span>{field.label}</span>
+                  <FieldInput
+                    field={field}
+                    value={task[field.key]}
+                    onChange={(value) => setTask(index, field.key, value)}
+                  />
+                </label>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function IoChip({ item, value, onCycle }) {
+  const chosen = isIoChosen(value);
+  const on = value === true;
+  const off = value === false;
+  return (
+    <button
+      type="button"
+      className={"io-chip" + (on ? " on" : "") + (off ? " off" : "") + (!chosen ? " idle" : "")}
+      onClick={() => onCycle(item.id)}
+    >
+      <b>{item.id}</b>
+      <small>
+        {item.label}
+        {chosen ? ` · ${on ? "ON" : "OFF"}` : ""}
+      </small>
+    </button>
+  );
+}
+
+export function IoBlock({ block, onChange }) {
+  const payload = { ...emptyIoState(), ...(block.payload || {}) };
+  const [adding, setAdding] = useState(false);
+  const [devices, setDevices] = useState([]);
+  const [catalog, setCatalog] = useState({ inputs: [], outputs: [] });
+  const [ioReady, setIoReady] = useState(!payload.deviceId);
+  const [loadError, setLoadError] = useState("");
+  const side = payload.side === "outputs" ? "outputs" : payload.side === "inputs" ? "inputs" : "";
+  const pinCatalog = side === "outputs" ? catalog.outputs : catalog.inputs;
+  const values = side ? payload[side] || {} : {};
+  const chosen = pinCatalog.filter((item) => isIoChosen(values[item.id]));
+  const showAll = Boolean(side) && (adding || chosen.length === 0);
+  const visible = showAll ? pinCatalog : chosen;
+
+  useEffect(() => {
+    let alive = true;
+    listDevices()
+      .then((rows) => {
+        if (alive) setDevices(rows);
+      })
+      .catch((err) => {
+        if (alive) setLoadError(err.message);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!payload.deviceId) {
+      setCatalog({ inputs: [], outputs: [] });
+      setIoReady(true);
+      return;
+    }
+    let alive = true;
+    setIoReady(false);
+    getDeviceIo(payload.deviceId)
+      .then((data) => {
+        if (!alive) return;
+        const nextCatalog = catalogFromDeviceIo(data);
+        setCatalog(nextCatalog);
+        const maps = emptyMapsFromCatalog(nextCatalog);
+        const nextInputs = mergeIoMaps(maps.inputs, payload.inputs);
+        const nextOutputs = mergeIoMaps(maps.outputs, payload.outputs);
+        const sameIn = Object.keys(nextInputs).join() === Object.keys(payload.inputs || {}).join();
+        const sameOut = Object.keys(nextOutputs).join() === Object.keys(payload.outputs || {}).join();
+        if (!sameIn || !sameOut) {
+          onChange({
+            ...block,
+            payload: { ...payload, inputs: nextInputs, outputs: nextOutputs },
+          });
+        }
+        setIoReady(true);
+      })
+      .catch((err) => {
+        if (!alive) return;
+        setLoadError(err.message);
+        setIoReady(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [payload.deviceId]);
+
+  function selectDevice(id) {
+    const device = devices.find((item) => item.id === id);
+    onChange({
+      ...block,
+      payload: {
+        ...emptyIoState(),
+        deviceId: device?.id || "",
+        deviceName: device?.name || "",
+        deviceIp: device?.ip || "",
+      },
+    });
+    setAdding(false);
+    setCatalog({ inputs: [], outputs: [] });
+  }
+
+  function setSide(next) {
+    onChange({ ...block, payload: { ...payload, side: next } });
+    setAdding(false);
+  }
+
+  function cycle(id) {
+    const nextValue = cycleIoState(values[id]);
+    onChange({
+      ...block,
+      payload: {
+        ...payload,
+        [side]: { ...values, [id]: nextValue },
+      },
+    });
+    if (nextValue != null) setAdding(false);
+  }
+
+  return (
+    <div className="prog-block kind-io">
+      <header>
+        <span>IOT IO</span>
+        <RemoveButton id={block.id} />
+      </header>
+      <select
+        className="io-device-select"
+        value={payload.deviceId}
+        draggable={false}
+        onPointerDown={(event) => event.stopPropagation()}
+        onMouseDown={(event) => event.stopPropagation()}
+        onChange={(event) => selectDevice(event.target.value)}
+      >
+        <option value="">เลือกอุปกรณ์ (name · ip)</option>
+        {payload.deviceId && !devices.some((device) => device.id === payload.deviceId) ? (
+          <option value={payload.deviceId}>
+            {payload.deviceName || payload.deviceId} · {payload.deviceIp}
+          </option>
+        ) : null}
+        {devices.map((device) => (
+          <option key={device.id} value={device.id}>
+            {device.name} · {device.ip}
+          </option>
+        ))}
+      </select>
+      {loadError ? <p className="io-device-error">{loadError}</p> : null}
+
+      {payload.deviceId ? (
+        <select
+          className="io-side-select"
+          value={side}
+          draggable={false}
+          onPointerDown={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+          onChange={(event) => setSide(event.target.value)}
+        >
+          <option value="">เลือก INPUT / OUTPUT</option>
+          <option value="inputs">INPUT</option>
+          <option value="outputs">OUTPUT</option>
+        </select>
+      ) : null}
+
+      {payload.deviceId && side ? (
+        <div className="io-col">
+          <h4>{side === "outputs" ? "OUTPUT" : "INPUT"}</h4>
+          {!ioReady ? <p className="io-device-hint">กำลังโหลดชื่อ IO...</p> : null}
+          {ioReady && visible.length === 0 ? (
+            <p className="io-device-hint">ยังไม่มี {side === "outputs" ? "output" : "input"} ของอุปกรณ์นี้</p>
+          ) : null}
+          {visible.map((item) => (
+            <IoChip key={item.id} item={item} value={values[item.id]} onCycle={cycle} />
+          ))}
+          {chosen.length > 0 && !adding ? (
+            <button className="io-add" type="button" onClick={() => setAdding(true)}>
+              เลือก IO อื่น
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function BlockView({ block, onChange }) {
+  if (block.kind === "main") return <MainBlock block={block} onChange={onChange} />;
+  if (block.kind === "task") return <TaskBlock block={block} onChange={onChange} />;
+  if (block.kind === "set") return <SetBlock block={block} onChange={onChange} />;
+  if (block.kind === "wait") return <WaitBlock block={block} onChange={onChange} />;
+  if (block.kind === "position") return <PositionBlock block={block} onChange={onChange} />;
+  if (block.kind === "type") return <TypeBlock block={block} onChange={onChange} />;
+  return <IoBlock block={block} onChange={onChange} />;
+}

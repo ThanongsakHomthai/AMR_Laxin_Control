@@ -1,0 +1,186 @@
+import { buildOrderJson, makeOrderId } from "@marco/shared";
+import { ensureRunRow, getPool } from "../../db/mysql.js";
+import * as tasksService from "../tasks/tasks.service.js";
+
+const STATUS_RUNNING = "3";
+const STATUS_CANCELLED = "1";
+const HISTORY_ORDER_STATUS = "2";
+const RUN_ROW_ID = 1;
+
+export async function getActiveRun() {
+  const db = await getPool();
+  await ensureRunRow(db);
+  const [rows] = await db.query(
+    `SELECT id, order_id, task_id, order_name, status, created_at, updated_at
+     FROM amr_order_run
+     WHERE id = ? AND status = ?
+     LIMIT 1`,
+    [RUN_ROW_ID, STATUS_RUNNING]
+  );
+  return rows[0] || null;
+}
+
+async function recreateRunRow(db, payload) {
+  await db.query(`DELETE FROM amr_order_run WHERE id = ?`, [RUN_ROW_ID]);
+  await db.query(
+    `INSERT INTO amr_order_run
+      (id, order_id, task_id, order_name, order_json, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+    [
+      RUN_ROW_ID,
+      payload.orderId,
+      payload.taskId,
+      payload.orderName,
+      payload.orderJson,
+      payload.status,
+    ]
+  );
+  return RUN_ROW_ID;
+}
+
+async function upsertRunRow(db, payload) {
+  await ensureRunRow(db);
+
+  const [existing] = await db.query(
+    `SELECT id, created_at, order_id, status FROM amr_order_run WHERE id = ? LIMIT 1`,
+    [RUN_ROW_ID]
+  );
+
+  // Missing row or broken required fields → recreate id=1
+  if (!existing.length || existing[0].created_at == null) {
+    return recreateRunRow(db, payload);
+  }
+
+  try {
+    const [result] = await db.query(
+      `UPDATE amr_order_run
+       SET order_id = ?,
+           task_id = ?,
+           order_name = ?,
+           order_json = ?,
+           status = ?,
+           created_at = COALESCE(created_at, NOW()),
+           updated_at = NOW()
+       WHERE id = ?`,
+      [
+        payload.orderId,
+        payload.taskId,
+        payload.orderName,
+        payload.orderJson,
+        payload.status,
+        RUN_ROW_ID,
+      ]
+    );
+
+    if (!result.affectedRows) {
+      return recreateRunRow(db, payload);
+    }
+  } catch (err) {
+    // Schema/data issues → recreate row and continue
+    console.error("upsertRunRow update failed, recreating id=1:", err.message);
+    return recreateRunRow(db, payload);
+  }
+
+  return RUN_ROW_ID;
+}
+
+export async function startOrder(taskId) {
+  const task = tasksService.getById(taskId);
+  if (!task) {
+    const error = new Error("ไม่พบ Task นี้");
+    error.status = 404;
+    throw error;
+  }
+
+  const active = await getActiveRun();
+  if (active) {
+    const error = new Error(
+      active.task_id === taskId
+        ? "Order นี้กำลัง Running อยู่แล้ว"
+        : `มี Order อื่นกำลัง Running: ${active.order_name || active.order_id}`
+    );
+    error.status = 409;
+    throw error;
+  }
+
+  const orderId = makeOrderId(task.name);
+  const orderJson = buildOrderJson(task, orderId);
+  const db = await getPool();
+  const runId = await upsertRunRow(db, {
+    orderId,
+    taskId: task.id,
+    orderName: task.name,
+    orderJson: JSON.stringify(orderJson),
+    status: STATUS_RUNNING,
+  });
+
+  return {
+    runId,
+    orderId,
+    taskId: task.id,
+    orderName: task.name,
+    status: STATUS_RUNNING,
+    orderJson,
+  };
+}
+
+export async function cancelOrder(taskId) {
+  const db = await getPool();
+  const conn = await db.getConnection();
+
+  try {
+    await conn.beginTransaction();
+    await ensureRunRow(conn);
+
+    const [rows] = await conn.query(
+      `SELECT id, order_id, task_id, order_name, order_json, status, created_at
+       FROM amr_order_run
+       WHERE id = ? AND task_id = ? AND status = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [RUN_ROW_ID, taskId, STATUS_RUNNING]
+    );
+
+    const run = rows[0];
+    if (!run) {
+      const error = new Error("ไม่พบ Order ที่กำลัง Running สำหรับ Task นี้");
+      error.status = 404;
+      throw error;
+    }
+
+    await conn.query(
+      `UPDATE amr_order_run
+       SET status = ?,
+           created_at = COALESCE(created_at, NOW()),
+           updated_at = NOW()
+       WHERE id = ?`,
+      [STATUS_CANCELLED, RUN_ROW_ID]
+    );
+
+    const snapshot = run.order_json || "";
+
+    await conn.query(
+      `INSERT INTO amr_order_history (order_id, order_name, order_json, order_status, run_id, created_at)
+       VALUES (?, ?, ?, ?, ?, NOW())`,
+      [run.order_id, run.order_name, snapshot, HISTORY_ORDER_STATUS, RUN_ROW_ID]
+    );
+
+    await conn.query(`UPDATE amr_order_run SET order_json = '' WHERE id = ?`, [RUN_ROW_ID]);
+
+    await conn.commit();
+
+    return {
+      runId: RUN_ROW_ID,
+      orderId: run.order_id,
+      taskId: run.task_id,
+      orderName: run.order_name,
+      status: STATUS_CANCELLED,
+      historyOrderStatus: HISTORY_ORDER_STATUS,
+    };
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+}

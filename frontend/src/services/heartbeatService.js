@@ -1,0 +1,6 @@
+import { API_PATHS } from "@/constants/api.js";
+import { api } from "@/services/api.js";
+
+export function getHeartbeat() {
+  return api(API_PATHS.heartbeat);
+}
