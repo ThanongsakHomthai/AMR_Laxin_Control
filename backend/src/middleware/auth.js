@@ -17,3 +17,13 @@ export function requireAuth(req, res, next) {
     res.status(401).json({ error: "เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่" });
   }
 }
+
+export function requireAdmin(req, res, next) {
+  const username = String(req.user?.username || "").trim();
+  const role = req.user?.role || (username === "user" ? "user" : "admin");
+  if (role !== "admin") {
+    res.status(403).json({ error: "ไม่มีสิทธิ์เข้าถึง" });
+    return;
+  }
+  next();
+}

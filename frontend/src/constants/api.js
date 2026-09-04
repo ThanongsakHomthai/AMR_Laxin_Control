@@ -1,5 +1,5 @@
-export const TOKEN_KEY = "marco.token";
-export const REMEMBER_KEY = "marco.remember";
+export const TOKEN_KEY = "aitech.token";
+export const REMEMBER_KEY = "aitech.remember";
 
 export const API_PATHS = {
   authLogin: "/api/auth/login",
@@ -10,7 +10,26 @@ export const API_PATHS = {
   orderStart: (id) => `/api/orders/${id}/start`,
   orderCancel: (id) => `/api/orders/${id}/cancel`,
   iot: "/api/iot",
+  iotConfig: "/api/iot/config",
+  iotStatusIo: "/api/iot/status-io",
   iotDevice: (id) => `/api/iot/${encodeURIComponent(id)}`,
   iotIo: (id) => `/api/iot/${encodeURIComponent(id)}/io`,
   heartbeat: "/api/heartbeat",
+  mapVertexes: (mapId) => `/api/rcs/maps/${encodeURIComponent(mapId)}/vertexes`,
+  onlineAmr: "/api/rcs/amr/online",
+  rcsPause: "/api/rcs/amr/pause",
+  rcsResume: "/api/rcs/amr/resume",
+  rcsCancel: "/api/rcs/task/cancel",
+  autoCondition: "/api/auto-condition",
+  monitor: "/api/monitor",
+  monitorStatus: "/api/monitor/status",
+  monitorWindows: "/api/monitor/windows",
+  monitorPrograms: "/api/monitor/programs",
+  monitorRun: "/api/monitor/run",
+  monitorImages: "/api/monitor/images",
+  monitorCount: "/api/monitor/count",
+  logsOrders: "/api/logs/orders",
+  logsBattery: "/api/logs/battery",
+  settings: "/api/settings",
+  settingsPublic: "/api/settings/public",
 };

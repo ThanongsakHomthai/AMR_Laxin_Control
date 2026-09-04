@@ -1,5 +1,5 @@
 {
-  "name": "@marco/backend",
+  "name": "@aitech/backend",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -8,9 +8,10 @@
     "start": "node src/server.js"
   },
   "dependencies": {
-    "@marco/shared": "*",
+    "@aitech/shared": "*",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
+    "dotenv": "^17.4.2",
     "express": "^5.1.0",
     "jsonwebtoken": "^9.0.2",
     "mysql2": "^3.24.2"

@@ -2,7 +2,10 @@ node_modules/
 dist/
 .env
 .env.*
+!.env.example
 backend/data/*.json
+backend/data/monitor-images/*
+!backend/data/monitor-images/.gitkeep
 .DS_Store
 *.log
 preview/

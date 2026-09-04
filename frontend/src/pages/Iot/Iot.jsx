@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { createDevice, getDeviceIo, listDevices, saveDeviceIo, updateDevice } from "@/services/iotService.js";
+import { createDevice, deleteDevice, getDeviceIo, listConfigs, listDevices, saveDeviceIo, updateDevice } from "@/services/iotService.js";
+import { startPoll } from "@/utils/poll.js";
+import { usePrefs } from "@/hooks/usePrefs.js";
 
 const EMPTY = {
   id: "",
   ip: "",
-  port: 502,
+  port: 28899,
   slave_id: 17,
 };
+
+const DEVICE_PAGE_SIZE = 2;
 
 function padIo(items, size = 8) {
   const list = Array.isArray(items) ? items : [];
@@ -14,23 +18,47 @@ function padIo(items, size = 8) {
 }
 
 export function Iot() {
+  const { t } = usePrefs();
   const [devices, setDevices] = useState([]);
+  const [configs, setConfigs] = useState([]);
   const [form, setForm] = useState(EMPTY);
   const [editingId, setEditingId] = useState("");
   const [idError, setIdError] = useState("");
   const [message, setMessage] = useState(null);
   const [ioEditor, setIoEditor] = useState(null);
   const [ioSaving, setIoSaving] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [devicePage, setDevicePage] = useState(1);
   const idInputRef = useRef(null);
 
   async function refresh() {
-    const rows = await listDevices();
-    setDevices(rows);
+    const [dataRows, configRows] = await Promise.all([listDevices(), listConfigs()]);
+    setDevices(dataRows);
+    setConfigs(configRows);
   }
 
   useEffect(() => {
-    refresh().catch((err) => setMessage({ ok: false, text: err.message }));
+    let alive = true;
+    let first = true;
+    const stop = startPoll(async () => {
+      try {
+        await refresh();
+        first = false;
+      } catch (err) {
+        if (alive && first) setMessage({ ok: false, text: err.message });
+      }
+    }, 4000);
+    return () => {
+      alive = false;
+      stop();
+    };
   }, []);
+
+  useEffect(() => {
+    const pages = Math.max(1, Math.ceil(devices.length / DEVICE_PAGE_SIZE));
+    setDevicePage((page) => Math.min(page, pages));
+  }, [devices.length]);
 
   function setField(name, value) {
     if (name === "id") setIdError("");
@@ -38,8 +66,8 @@ export function Iot() {
   }
 
   function markDuplicateId(text) {
-    setIdError(text || "id นี้ถูกใช้แล้ว");
-    setMessage({ ok: false, text: text || "id นี้ถูกใช้แล้ว กรุณาแก้ไขที่ช่อง id" });
+    setIdError(text || t("iot.idUsed"));
+    setMessage({ ok: false, text: text || t("iot.idUsedFix") });
     requestAnimationFrame(() => {
       idInputRef.current?.focus();
       idInputRef.current?.select();
@@ -50,7 +78,7 @@ export function Iot() {
     event.preventDefault();
     const id = String(form.id || "").trim();
     if (!id) {
-      markDuplicateId("กรอก id");
+      markDuplicateId(t("iot.idRequired"));
       return;
     }
 
@@ -71,7 +99,7 @@ export function Iot() {
       setForm(EMPTY);
       setEditingId("");
       setIdError("");
-      setMessage({ ok: true, text: `บันทึกอุปกรณ์ ${payload.id} แล้ว` });
+      setMessage({ ok: true, text: t("iot.savedDevice", { id: payload.id }) });
     } catch (err) {
       if (err.field === "id" || err.status === 409) {
         markDuplicateId(err.message);
@@ -115,7 +143,7 @@ export function Iot() {
       });
       setIoEditor(null);
       await refresh();
-      setMessage({ ok: true, text: `บันทึกชื่อ IO ของ ${ioEditor.device.name} แล้ว` });
+      setMessage({ ok: true, text: t("iot.savedIo", { name: ioEditor.device.name }) });
     } catch (err) {
       setMessage({ ok: false, text: err.message });
     } finally {
@@ -123,18 +151,25 @@ export function Iot() {
     }
   }
 
+  const devicePageCount = Math.max(1, Math.ceil(devices.length / DEVICE_PAGE_SIZE));
+  const safeDevicePage = Math.min(devicePage, devicePageCount);
+  const pagedDevices = devices.slice(
+    (safeDevicePage - 1) * DEVICE_PAGE_SIZE,
+    safeDevicePage * DEVICE_PAGE_SIZE
+  );
+
   return (
     <section className="page-view">
       <div className="view-toolbar">
         <div>
-          <h1>เพิ่มข้อมูลอุปกรณ์ IoT</h1>
-          <p>กรอก id, IP, Port และ slave_id แล้วบันทึกลงฐานข้อมูล</p>
+          <h1>{t("iot.title")}</h1>
+          <p>{t("iot.lead")}</p>
         </div>
       </div>
       <div className="iot-layout">
         <form className="iot-form" onSubmit={onSubmit} noValidate>
-          <h2 className="section-title">รายละเอียดการเชื่อมต่อ</h2>
-          <p className="section-help">บันทึกแล้วตรวจ id ซ้ำก่อนเก็บลงตาราง amr_iot_config</p>
+          <h2 className="section-title">{t("iot.connTitle")}</h2>
+          <p className="section-help">{t("iot.connHelp")}</p>
           <div className="form-grid">
             <div className="field-row">
               <div className={"field" + (idError ? " is-invalid" : "")}>
@@ -146,7 +181,7 @@ export function Iot() {
                   onChange={(e) => setField("id", e.target.value)}
                   required
                   autoComplete="off"
-                  placeholder="เช่น PLC-01"
+                  placeholder={t("iot.placeholder")}
                   aria-invalid={idError ? "true" : "false"}
                 />
                 {idError ? <span className="field-error">{idError}</span> : null}
@@ -191,7 +226,7 @@ export function Iot() {
           </div>
           <div className="form-actions">
             <button className="btn btn-primary" type="submit">
-              บันทึกอุปกรณ์
+              {t("iot.saveDevice")}
             </button>
             <button
               className="btn btn-ghost"
@@ -203,66 +238,181 @@ export function Iot() {
                 setMessage(null);
               }}
             >
-              ล้างฟอร์ม
+              {t("iot.clear")}
             </button>
           </div>
           {message ? <div className={"conn-result show " + (message.ok ? "ok" : "fail")}>{message.text}</div> : null}
+
+          <div className="iot-config-section">
+            <h3 className="iot-config-title">{t("iot.addedTitle")}</h3>
+            <p className="section-help">{t("iot.addedHelp")}</p>
+            {configs.length === 0 ? (
+              <div className="empty-list">{t("iot.empty")}</div>
+            ) : (
+              <div className="iot-config-grid">
+                {configs.map((item) => (
+                  <article className="iot-config-box" key={item.id}>
+                    <header>
+                      <div>
+                        <h3>{item.id}</h3>
+                        <span
+                          className={"iot-conn-status " + (item.connected ? "is-connect" : "is-disconnect")}
+                          title={item.error || undefined}
+                        >
+                          {item.connected ? "connect" : "disconnect"}
+                        </span>
+                      </div>
+                      <button
+                        className="btn btn-danger"
+                        type="button"
+                        onClick={() => setPendingDelete(item)}
+                      >
+                        {t("common.delete")}
+                      </button>
+                    </header>
+                    <dl className="iot-config-meta">
+                      <div>
+                        <dt>IP</dt>
+                        <dd>{item.ip}</dd>
+                      </div>
+                      <div>
+                        <dt>Port</dt>
+                        <dd>{item.port}</dd>
+                      </div>
+                      <div>
+                        <dt>slave_id</dt>
+                        <dd>{item.slave_id}</dd>
+                      </div>
+                    </dl>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
         </form>
 
         <aside className="iot-list">
-          <h2 className="section-title">อุปกรณ์ที่บันทึกไว้</h2>
-          <p className="section-help">ข้อมูลจาก amr_iot_data · ซิงก์จาก con_iot_data · แก้ไขเพื่อตั้งชื่อ IO</p>
+          <h2 className="section-title">{t("iot.ioTitle")}</h2>
+          <p className="section-help">{t("iot.ioHelp")}</p>
           {devices.length === 0 ? (
-            <div className="empty-list">ยังไม่มีอุปกรณ์จาก con_iot_data</div>
+            <div className="empty-list">{t("iot.empty")}</div>
           ) : (
-            devices.map((device) => (
-              <article className="device-card" key={device.id}>
-                <header>
-                  <div>
-                    <h3>{device.name}</h3>
-                    <div className="device-meta">{device.ip}</div>
-                  </div>
-                  <div className="device-tags">
-                    <span className="tag">DI {device.di_count}</span>
-                    <span className="tag">DO {device.do_count}</span>
-                  </div>
-                </header>
-                <div className="device-io-board" aria-label="รายการ IO">
-                  <div className="device-io-row">
-                    {padIo(device.inputs).map((item) => (
-                      <span
-                        key={`in-${item.index}`}
-                        className={"device-io-block is-di" + (item.empty ? " is-empty" : "")}
-                        title={item.empty ? `DI${item.index}` : `DI${item.index} · ${item.name}`}
-                      >
-                        <b>DI{item.index}</b>
-                        <small>{item.empty ? "—" : item.name}</small>
-                      </span>
-                    ))}
-                  </div>
-                  <div className="device-io-row">
-                    {padIo(device.outputs).map((item) => (
-                      <span
-                        key={`out-${item.index}`}
-                        className={"device-io-block is-do" + (item.empty ? " is-empty" : "")}
-                        title={item.empty ? `DO${item.index}` : `DO${item.index} · ${item.name}`}
-                      >
-                        <b>DO{item.index}</b>
-                        <small>{item.empty ? "—" : item.name}</small>
-                      </span>
-                    ))}
-                  </div>
-                </div>
-                <div className="device-actions">
-                  <button className="btn btn-ghost" type="button" onClick={() => openIoEditor(device)}>
-                    แก้ไข
+            <>
+              <div className="iot-list-cards">
+                {pagedDevices.map((device) => (
+                  <article className="device-card" key={device.id}>
+                    <header>
+                      <div>
+                        <h3>{device.name}</h3>
+                        <div className="device-meta">{device.ip}</div>
+                      </div>
+                      <div className="device-tags">
+                        <span className="tag">DI {device.di_count}</span>
+                        <span className="tag">DO {device.do_count}</span>
+                      </div>
+                    </header>
+                    <div className="device-io-board" aria-label={t("iot.ioList")}>
+                      <div className="device-io-row">
+                        {padIo(device.inputs).map((item) => (
+                          <span
+                            key={`in-${item.index}`}
+                            className={"device-io-block is-di" + (item.empty ? " is-empty" : "")}
+                            title={item.empty ? `DI${item.index}` : `DI${item.index} · ${item.name}`}
+                          >
+                            <b>DI{item.index}</b>
+                            <small>{item.empty ? "—" : item.name}</small>
+                          </span>
+                        ))}
+                      </div>
+                      <div className="device-io-row">
+                        {padIo(device.outputs).map((item) => (
+                          <span
+                            key={`out-${item.index}`}
+                            className={"device-io-block is-do" + (item.empty ? " is-empty" : "")}
+                            title={item.empty ? `DO${item.index}` : `DO${item.index} · ${item.name}`}
+                          >
+                            <b>DO{item.index}</b>
+                            <small>{item.empty ? "—" : item.name}</small>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="device-actions">
+                      <button className="btn btn-ghost" type="button" onClick={() => openIoEditor(device)}>
+                        {t("common.edit")}
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+              <nav className="iot-pager" aria-label={t("iot.pager")}>
+                <button type="button" disabled={safeDevicePage <= 1} onClick={() => setDevicePage(safeDevicePage - 1)}>
+                  Previous
+                </button>
+                {Array.from({ length: devicePageCount }, (_, i) => i + 1).map((page) => (
+                  <button
+                    key={page}
+                    type="button"
+                    className={"iot-pager-page" + (page === safeDevicePage ? " is-active" : "")}
+                    aria-current={page === safeDevicePage ? "page" : undefined}
+                    onClick={() => setDevicePage(page)}
+                  >
+                    {page}
                   </button>
-                </div>
-              </article>
-            ))
+                ))}
+                <button
+                  type="button"
+                  disabled={safeDevicePage >= devicePageCount}
+                  onClick={() => setDevicePage(safeDevicePage + 1)}
+                >
+                  Next
+                </button>
+              </nav>
+            </>
           )}
         </aside>
       </div>
+
+      {pendingDelete ? (
+        <div className="confirm-overlay" onClick={() => !deleting && setPendingDelete(null)}>
+          <div className="confirm-dialog" onClick={(event) => event.stopPropagation()}>
+            <h3>{t("iot.deleteTitle")}</h3>
+            <p>
+              {t("iot.deleteAsk", { id: pendingDelete.id })}
+            </p>
+            <div className="confirm-actions">
+              <button className="btn btn-ghost" type="button" disabled={deleting} onClick={() => setPendingDelete(null)}>
+                {t("common.cancel")}
+              </button>
+              <button
+                className="btn btn-danger"
+                type="button"
+                disabled={deleting}
+                onClick={async () => {
+                  setDeleting(true);
+                  try {
+                    await deleteDevice(pendingDelete.id);
+                    if (editingId === pendingDelete.id || form.id === pendingDelete.id) {
+                      setForm(EMPTY);
+                      setEditingId("");
+                    }
+                    setPendingDelete(null);
+                    await refresh();
+                    setMessage({ ok: true, text: t("iot.deleted", { id: pendingDelete.id }) });
+                  } catch (err) {
+                    setMessage({ ok: false, text: err.message });
+                    setPendingDelete(null);
+                  } finally {
+                    setDeleting(false);
+                  }
+                }}
+              >
+                {deleting ? t("common.deleting") : t("common.delete")}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {ioEditor ? (
         <div className="confirm-overlay" onClick={() => !ioSaving && setIoEditor(null)}>
@@ -270,7 +420,7 @@ export function Iot() {
             className="confirm-dialog io-editor-dialog"
             onClick={(event) => event.stopPropagation()}
           >
-            <h3>แก้ไขชื่อ IO · {ioEditor.device.name}</h3>
+            <h3>{t("iot.editIo", { name: ioEditor.device.name })}</h3>
             <p>
               {ioEditor.device.ip} · Input {ioEditor.device.di_count} · Output {ioEditor.device.do_count}
             </p>
@@ -278,7 +428,7 @@ export function Iot() {
               <section>
                 <h4>Input (DI)</h4>
                 {ioEditor.inputs.length === 0 ? (
-                  <div className="empty-list">ไม่มี input</div>
+                  <div className="empty-list">{t("iot.noInput")}</div>
                 ) : (
                   ioEditor.inputs.map((item) => (
                     <div className="field io-name-field" key={`in-${item.index}`}>
@@ -295,7 +445,7 @@ export function Iot() {
               <section>
                 <h4>Output (DO)</h4>
                 {ioEditor.outputs.length === 0 ? (
-                  <div className="empty-list">ไม่มี output</div>
+                  <div className="empty-list">{t("iot.noOutput")}</div>
                 ) : (
                   ioEditor.outputs.map((item) => (
                     <div className="field io-name-field" key={`out-${item.index}`}>
@@ -312,10 +462,10 @@ export function Iot() {
             </div>
             <div className="confirm-actions">
               <button className="btn btn-ghost" type="button" disabled={ioSaving} onClick={() => setIoEditor(null)}>
-                ยกเลิก
+                {t("common.cancel")}
               </button>
               <button className="btn btn-primary" type="button" disabled={ioSaving} onClick={saveIoEditor}>
-                {ioSaving ? "กำลังบันทึก..." : "บันทึกชื่อ IO"}
+                {ioSaving ? t("common.saving") : t("iot.saveIo")}
               </button>
             </div>
           </div>

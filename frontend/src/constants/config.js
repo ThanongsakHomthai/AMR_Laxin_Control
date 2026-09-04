@@ -1,6 +1,16 @@
 export const ROUTES = {
   login: "/login",
   tasks: "/tasks",
+  autoCondition: "/auto-condition",
+  monitor: "/monitor",
   taskEditor: (id) => `/tasks/${id}`,
   iot: "/iot",
+  logs: "/logs",
+  settings: "/settings",
 };
+
+export const MONITOR_MAP_ID = 32;
+
+export const THEME_KEY = "aitech.theme";
+export const LOCALE_KEY = "aitech.locale";
+

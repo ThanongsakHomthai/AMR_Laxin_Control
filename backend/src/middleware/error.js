@@ -7,5 +7,6 @@ export function errorHandler(err, _req, res, _next) {
   res.status(status).json({
     error: err.message || "เกิดข้อผิดพลาดที่เซิร์ฟเวอร์",
     ...(err.field ? { field: err.field } : {}),
+    ...(Array.isArray(err.offline) ? { offline: err.offline } : {}),
   });
 }

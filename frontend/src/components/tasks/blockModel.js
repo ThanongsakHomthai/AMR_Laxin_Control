@@ -1,4 +1,5 @@
-import { emptyIoState, isIoHolder, serializeIoBlock, serializeTypePayload } from "@marco/shared";
+import { emptyIoState, isIoHolder, serializeIoBlock, serializeTypePayload } from "@aitech/shared";
+import { newId } from "@/utils/id.js";
 
 export function createBlock(kind, extraPayload = {}) {
   const payload = {
@@ -6,12 +7,13 @@ export function createBlock(kind, extraPayload = {}) {
     task: { name: "Task ใหม่" },
     set: { name: "Set" },
     wait: { name: "Wait" },
+    count: { programId: "", programName: "" },
     position: { value: "" },
     type: { code: "O0" },
     io: emptyIoState(),
   }[kind];
 
-  const block = { id: crypto.randomUUID(), kind, payload: { ...payload, ...extraPayload } };
+  const block = { id: newId(), kind, payload: { ...payload, ...extraPayload } };
   if (kind === "main" || isIoHolder(kind)) block.children = [];
   if (kind === "task") block.steps = [];
   return block;
@@ -48,9 +50,18 @@ function serializeHolder(block) {
   };
 }
 
+function serializeCount(block) {
+  return {
+    kind: "count",
+    programId: block.payload?.programId || "",
+    programName: block.payload?.programName || "",
+  };
+}
+
 function serializeSequenceItem(child) {
   if (child.kind === "io") return serializeIo(child);
   if (isIoHolder(child.kind)) return serializeHolder(child);
+  if (child.kind === "count") return serializeCount(child);
   return serializeTask(child);
 }
 
@@ -78,6 +89,7 @@ export function countBlocks(blocks) {
       children.reduce((inner, child) => {
         if (child.kind === "io") return inner + 1;
         if (isIoHolder(child.kind)) return inner + 1 + (child.children?.length || 0);
+        if (child.kind === "count") return inner + 1;
         return inner + 1 + (child.steps?.length || 0);
       }, 0)
     );

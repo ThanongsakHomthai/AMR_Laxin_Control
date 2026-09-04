@@ -28,16 +28,16 @@ export const TASK_TEMPLATES = [
 ];
 
 export const TASK_CHAIN_FIELDS = [
-  { key: "areaId", label: "areaId", type: "number" },
-  { key: "amrId", label: "amrId", type: "number" },
-  { key: "isReturn", label: "isReturn", type: "number" },
-  { key: "priority", label: "priority", type: "number" },
+  { key: "areaId", label: "พื้นที่", type: "number" },
+  { key: "amrId", label: "รหัสรถ", type: "number" },
+  { key: "isReturn", label: "กลับจุดเริ่ม", type: "number" },
+  { key: "priority", label: "ลำดับความสำคัญ", type: "number" },
 ];
 
 export const RCS_TASK_FIELDS = [
-  { key: "taskType", label: "taskType", type: "taskType" },
-  { key: "mapId", label: "mapId", type: "number" },
-  { key: "endPointCode", label: "endPointCode", type: "text" },
+  { key: "taskType", label: "ประเภทงาน", type: "taskType" },
+  { key: "mapId", label: "แผนที่", type: "number" },
+  { key: "endPointCode", label: "จุดหมาย", type: "endPointCode" },
 ];
 
 export function getTaskTemplate(id) {

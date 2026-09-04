@@ -17,8 +17,14 @@
   --box-face-2: #0d121b;
   --box-stroke: rgba(186, 204, 226, 0.1);
   --box-shine: rgba(255, 255, 255, 0.045);
+  --control-bg: rgba(8, 12, 20, 0.72);
+  --control-bg-strong: rgba(8, 12, 20, 0.78);
+  --control-inset: rgba(8, 12, 20, 0.32);
+  --control-border: rgba(148, 163, 184, 0.12);
+  --control-col: rgba(8, 12, 20, 0.45);
   --danger: #e05656;
   --danger-dim: rgba(224, 86, 86, 0.14);
+  --danger-text: #ffb4b4;
   --warn: #d9a441;
   --ok: #3dba7c;
   --motion: #3b82f6;
@@ -28,9 +34,44 @@
   --event: #e06a45;
   --radius: 10px;
   --radius-sm: 6px;
-  --font: "IBM Plex Sans", "Segoe UI", sans-serif;
-  --mono: "IBM Plex Mono", ui-monospace, monospace;
+  --font: "Prompt", "Inter", sans-serif;
+  --mono: "Inter", "Prompt", sans-serif;
   --header-h: 92px;
   --nav-w: 236px;
   --shadow-none: none;
+  --glass: rgba(18, 24, 33, 0.82);
+  --overlay-strong: rgba(12, 16, 23, 0.86);
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #e8eef4;
+  --bg-elevated: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f2f6fa;
+  --line: #7d90a3;
+  --line-strong: #5e7388;
+  --text: #12202c;
+  --text-2: #243848;
+  --muted: #334556;
+  --accent: #0b7c6c;
+  --accent-dim: rgba(11, 124, 108, 0.12);
+  --accent-hover: #0e9582;
+  --focus: #8a6810;
+  --focus-dim: rgba(138, 104, 16, 0.16);
+  --box-face: #ffffff;
+  --box-face-2: #e8eef4;
+  --box-stroke: rgba(18, 32, 44, 0.18);
+  --box-shine: rgba(255, 255, 255, 0.92);
+  --control-bg: #f1f5f9;
+  --control-bg-strong: #e8eef4;
+  --control-inset: #e4ebf2;
+  --control-border: #7d90a3;
+  --control-col: #eef3f8;
+  --danger: #b43333;
+  --danger-dim: rgba(180, 51, 51, 0.14);
+  --danger-text: #9f2a2a;
+  --ok: #1f8a5a;
+  --glass: rgba(255, 255, 255, 0.92);
+  --overlay-strong: rgba(232, 238, 244, 0.92);
 }

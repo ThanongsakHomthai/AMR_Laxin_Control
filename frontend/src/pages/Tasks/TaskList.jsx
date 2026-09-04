@@ -4,8 +4,10 @@ import { createTask, deleteTask, listTasks, updateTask } from "@/services/taskSe
 import { cancelOrder, getActiveOrder, startOrder } from "@/services/agvService.js";
 import { countBlocks } from "@/components/tasks/blockModel.js";
 import { ROUTES } from "@/constants/config.js";
+import { usePrefs } from "@/hooks/usePrefs.js";
 
 export function TaskList() {
+  const { t } = usePrefs();
   const navigate = useNavigate();
   const [tasks, setTasks] = useState([]);
   const [active, setActive] = useState(null);
@@ -59,7 +61,7 @@ export function TaskList() {
   async function confirmDelete() {
     if (!deleteTarget) return;
     if (deleteCode.trim() !== "1234") {
-      setDeleteError("รหัสยืนยันไม่ถูกต้อง");
+      setDeleteError(t("semi.badCode"));
       return;
     }
     try {
@@ -152,12 +154,12 @@ export function TaskList() {
     <section className="page-view">
       <div className="view-toolbar">
         <div>
-          <h1>Order Create Task</h1>
-          <p>สร้างออเดอร์งาน AGV แล้วกด Start เพื่อบันทึกและรัน</p>
+          <h1>{t("nav.semi")}</h1>
+          <p>{t("semi.lead")}</p>
         </div>
       </div>
       <div className="hint-bar">
-        คลิกชื่อเพื่อแก้ไข · ดับเบิลคลิกการ์ดเพื่อเปิดโปรแกรม · Start แล้ว order_id = ชื่อ_เวลา
+        {t("semi.hint")}
       </div>
       {error ? (
         <p className="login-error show" style={{ margin: "0 20px 8px" }}>
@@ -182,8 +184,8 @@ export function TaskList() {
                 isRunning
                   ? `Running · ${active?.order_id || ""}`
                   : isLocked
-                    ? "ถูกล็อกขณะมี Order อื่น Running"
-                    : "ดับเบิลคลิกเพื่อแก้ไขโปรแกรม"
+                    ? t("semi.locked")
+                    : t("semi.open")
               }
             >
               <div>
@@ -211,7 +213,7 @@ export function TaskList() {
                     <h3
                       className="task-name"
                       onClick={(event) => beginRename(event, task)}
-                      title="คลิกเพื่อแก้ชื่อ"
+                      title={t("semi.rename")}
                     >
                       {task.name}
                     </h3>
@@ -223,7 +225,7 @@ export function TaskList() {
                     </span>
                   ) : null}
                 </div>
-                <div className="meta">{countBlocks(task.blocks)} บล็อก</div>
+                <div className="meta">{t("semi.blocks", { n: countBlocks(task.blocks) })}</div>
                 {isRunning && active?.order_id ? (
                   <div className="meta order-id-line">{active.order_id}</div>
                 ) : null}
@@ -236,7 +238,7 @@ export function TaskList() {
                     disabled={busyId === task.id}
                     onClick={(event) => onCancel(event, task)}
                   >
-                    {busyId === task.id ? "กำลังยกเลิก..." : "ยกเลิก"}
+                    {busyId === task.id ? t("semi.canceling") : t("common.cancel")}
                   </button>
                 ) : (
                   <>
@@ -254,7 +256,7 @@ export function TaskList() {
                       disabled={isLocked}
                       onClick={(event) => askDelete(event, task)}
                     >
-                      ลบ
+                      {t("common.delete")}
                     </button>
                   </>
                 )}
@@ -269,8 +271,8 @@ export function TaskList() {
           disabled={locked}
         >
           <span className="plus">+</span>
-          <strong>สร้าง Order ใหม่</strong>
-          <span>กล่องว่างสำหรับเพิ่มโปรแกรม</span>
+          <strong>{t("semi.create")}</strong>
+          <span>{t("semi.createHint")}</span>
         </button>
       </div>
 
@@ -300,7 +302,7 @@ export function TaskList() {
           >
             <h3>Start Confirm</h3>
             <p>
-              จะเริ่มรัน Task: <strong>{startTarget.name}</strong>
+              {t("semi.startAsk", { name: startTarget.name })}
             </p>
             <div className="confirm-actions">
               <button className="btn btn-ghost" type="button" onClick={closeStartConfirm}>
@@ -325,12 +327,12 @@ export function TaskList() {
             onClick={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
           >
-            <h3>ยืนยันการลบ</h3>
+            <h3>{t("semi.deleteTitle")}</h3>
             <p>
-              จะลบ <strong>{deleteTarget.name}</strong> กรอกรหัส <code>1234</code> เพื่อยืนยัน
+              {t("semi.deleteAsk", { name: deleteTarget.name })}
             </p>
             <div className="field">
-              <label htmlFor="delete-code">รหัสยืนยัน</label>
+              <label htmlFor="delete-code">{t("semi.deleteCode")}</label>
               <input
                 id="delete-code"
                 type="password"
@@ -348,16 +350,16 @@ export function TaskList() {
                   }
                   if (event.key === "Escape") closeDeleteConfirm();
                 }}
-                placeholder="กรอก 1234"
+                placeholder={t("semi.deletePh")}
               />
             </div>
             {deleteError ? <p className="login-error show">{deleteError}</p> : null}
             <div className="confirm-actions">
               <button className="btn btn-ghost" type="button" onClick={closeDeleteConfirm}>
-                ยกเลิก
+                {t("common.cancel")}
               </button>
               <button className="btn btn-danger" type="button" onClick={confirmDelete}>
-                ลบ Order
+                {t("semi.deleteOrder")}
               </button>
             </div>
           </div>

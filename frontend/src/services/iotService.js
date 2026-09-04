@@ -5,6 +5,15 @@ export function listDevices() {
   return api(API_PATHS.iot);
 }
 
+export function listConfigs() {
+  return api(API_PATHS.iotConfig);
+}
+
+export function listStatusIo(deviceId) {
+  const query = deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : "";
+  return api(`${API_PATHS.iotStatusIo}${query}`);
+}
+
 export function createDevice(payload) {
   return api(API_PATHS.iot, { method: "POST", body: JSON.stringify(payload) });
 }

@@ -4,8 +4,10 @@ import { getTask, updateTask } from "@/services/taskService.js";
 import { getActiveOrder } from "@/services/agvService.js";
 import { BlockWorkspace } from "@/components/tasks/BlockWorkspace.jsx";
 import { ROUTES } from "@/constants/config.js";
+import { usePrefs } from "@/hooks/usePrefs.js";
 
 export function TaskEditor() {
+  const { t } = usePrefs();
   const { id } = useParams();
   const navigate = useNavigate();
   const [task, setTask] = useState(null);
@@ -23,13 +25,13 @@ export function TaskEditor() {
           setLocked(true);
           setLockReason(
             active.task_id === id
-              ? "Order นี้กำลัง Running — แก้ไขไม่ได้จนกว่าจะยกเลิก"
-              : `ถูกล็อกเพราะ ${active.order_name || active.order_id} กำลัง Running`
+              ? t("editor.lockSelf")
+              : t("editor.lockOther", { name: active.order_name || active.order_id })
           );
         }
       })
       .catch((err) => setError(err.message));
-  }, [id]);
+  }, [id, t]);
 
   async function save() {
     if (!task || locked) return;
@@ -44,11 +46,11 @@ export function TaskEditor() {
       <section className="page-view">
         <div className="view-toolbar">
           <div>
-            <h1>ไม่พบ Order</h1>
+            <h1>{t("editor.missing")}</h1>
             <p>{error}</p>
           </div>
           <button className="btn btn-ghost" type="button" onClick={() => navigate(ROUTES.tasks)}>
-            กลับไปรายการ
+            {t("editor.backList")}
           </button>
         </div>
       </section>
@@ -61,8 +63,8 @@ export function TaskEditor() {
     <section className={"page-view" + (locked ? " is-locked-editor" : "")}>
       <div className="view-toolbar">
         <div>
-          <h1>แก้ไข Order Create Task</h1>
-          <p>{locked ? lockReason : "ลำดับใต้ Main ตามการวาง · ลากสลับ Task / IO ได้"}</p>
+          <h1>{t("editor.title")}</h1>
+          <p>{locked ? lockReason : t("editor.hint")}</p>
         </div>
         <div className="toolbar-actions">
           <input
@@ -72,10 +74,10 @@ export function TaskEditor() {
             onChange={(event) => setTask({ ...task, name: event.target.value })}
           />
           <button className="btn btn-ghost" type="button" onClick={() => navigate(ROUTES.tasks)}>
-            กลับ
+            {t("common.back")}
           </button>
           <button className="btn btn-primary" type="button" onClick={save} disabled={locked}>
-            {saved ? "บันทึกแล้ว" : "บันทึก"}
+            {saved ? t("common.saved") : t("common.save")}
           </button>
         </div>
       </div>

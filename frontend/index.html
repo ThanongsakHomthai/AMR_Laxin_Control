@@ -3,10 +3,23 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MARCO — AGV Control</title>
+    <title>aitech — AGV Control</title>
+    <script>
+      (function () {
+        try {
+          var theme = localStorage.getItem("aitech.theme") === "light" ? "light" : "dark";
+          var locale = localStorage.getItem("aitech.locale") === "en" ? "en" : "th";
+          document.documentElement.dataset.theme = theme;
+          document.documentElement.lang = locale;
+          document.documentElement.style.colorScheme = theme;
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="icon" type="image/jpeg" href="/src/assets/icons/Favicon4.png" />
+    <link rel="apple-touch-icon" href="/src/assets/icons/Favicon4.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Prompt:wght@400;500;600;700&display=swap" rel="stylesheet" />
   </head>
   <body>
     <div id="root"></div>

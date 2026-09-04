@@ -13,8 +13,21 @@ import {
   cycleIoState,
   getTaskTemplate,
   isIoChosen,
-} from "@marco/shared";
+} from "@aitech/shared";
 import { getDeviceIo, listDevices } from "@/services/iotService.js";
+import { listMonitorPrograms } from "@/services/monitorService.js";
+import { getMapVertexCodes } from "@/services/mapService.js";
+import { usePrefs } from "@/hooks/usePrefs.js";
+
+const FIELD_LABEL_KEYS = {
+  areaId: "field.area",
+  amrId: "field.amr",
+  isReturn: "field.return",
+  priority: "field.priority",
+  taskType: "field.taskType",
+  mapId: "field.map",
+  endPointCode: "field.dest",
+};
 
 function RemoveButton({ id }) {
   return (
@@ -53,7 +66,72 @@ function FoldHeader({ block, onChange, title, summary }) {
   );
 }
 
-function FieldInput({ field, value, onChange }) {
+function EndPointCodeSelect({ mapId, value, onChange }) {
+  const { t } = usePrefs();
+  const [codes, setCodes] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const validMapId = Number.isInteger(Number(mapId)) && Number(mapId) > 0;
+
+  useEffect(() => {
+    if (!validMapId) {
+      setCodes([]);
+      setError("");
+      setLoading(false);
+      return;
+    }
+
+    let alive = true;
+    setLoading(true);
+    setError("");
+    getMapVertexCodes(mapId)
+      .then((list) => {
+        if (!alive) return;
+        setCodes(list);
+      })
+      .catch((err) => {
+        if (!alive) return;
+        setCodes([]);
+        setError(err.message);
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [mapId, validMapId]);
+
+  const options = [...codes];
+  if (value && !options.includes(value)) options.unshift(value);
+
+  let placeholder = t("type.pickDest");
+  if (!validMapId) placeholder = t("type.needMap");
+  else if (loading) placeholder = t("type.loadingPoints");
+  else if (error) placeholder = t("type.loadFail");
+  else if (codes.length === 0) placeholder = t("type.noPoints");
+
+  return (
+    <>
+      <select
+        value={value || ""}
+        disabled={!validMapId || loading}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        <option value="">{placeholder}</option>
+        {options.map((code) => (
+          <option key={code} value={code}>
+            {code}
+          </option>
+        ))}
+      </select>
+      {error ? <small className="type-field-hint">{error}</small> : null}
+    </>
+  );
+}
+
+function FieldInput({ field, value, mapId, onChange }) {
   if (field.type === "taskType") {
     return (
       <select value={value || "O0"} onChange={(event) => onChange(event.target.value)}>
@@ -64,6 +142,10 @@ function FieldInput({ field, value, onChange }) {
         ))}
       </select>
     );
+  }
+
+  if (field.type === "endPointCode") {
+    return <EndPointCodeSelect mapId={mapId} value={value} onChange={onChange} />;
   }
 
   return (
@@ -160,6 +242,72 @@ export function WaitBlock({ block, onChange }) {
   return <NamedHolderBlock block={block} onChange={onChange} title="Wait" placeholder="ชื่อ Wait" />;
 }
 
+export function CountBlock({ block, onChange }) {
+  const { t } = usePrefs();
+  const [programs, setPrograms] = useState([]);
+  const [loadError, setLoadError] = useState("");
+  const payload = block.payload || {};
+
+  useEffect(() => {
+    let alive = true;
+    listMonitorPrograms()
+      .then((data) => {
+        if (!alive) return;
+        setPrograms(Array.isArray(data?.programs) ? data.programs : []);
+      })
+      .catch((err) => {
+        if (!alive) return;
+        setLoadError(err.message);
+        setPrograms([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const options = [...programs];
+  if (payload.programId && !options.some((item) => item.id === payload.programId)) {
+    options.unshift({
+      id: payload.programId,
+      name: payload.programName || payload.programId,
+    });
+  }
+
+  return (
+    <div className="prog-block kind-count">
+      <header>
+        <span>Count</span>
+        <RemoveButton id={block.id} />
+      </header>
+      <select
+        value={payload.programId || ""}
+        draggable={false}
+        onPointerDown={(event) => event.stopPropagation()}
+        onMouseDown={(event) => event.stopPropagation()}
+        onChange={(event) => {
+          const programId = event.target.value;
+          const row = options.find((item) => item.id === programId);
+          onChange({
+            ...block,
+            payload: {
+              programId,
+              programName: row?.name || "",
+            },
+          });
+        }}
+      >
+        <option value="">{options.length ? t("block.countPick") : t("block.countEmpty")}</option>
+        {options.map((item) => (
+          <option key={item.id} value={item.id}>
+            {item.name}
+          </option>
+        ))}
+      </select>
+      {loadError ? <p className="io-device-error">{loadError}</p> : null}
+    </div>
+  );
+}
+
 export function PositionBlock({ block, onChange }) {
   return (
     <div className="prog-block kind-position">
@@ -177,6 +325,7 @@ export function PositionBlock({ block, onChange }) {
 }
 
 export function TypeBlock({ block, onChange }) {
+  const { t } = usePrefs();
   const templateId = block.payload.templateId || "";
   const template = templateId ? TASK_TEMPLATES.find((item) => item.id === templateId) : null;
   const taskChain = block.payload.taskChain || {};
@@ -222,7 +371,7 @@ export function TypeBlock({ block, onChange }) {
         onChange={(event) => selectTemplate(event.target.value)}
         onPointerDown={(event) => event.stopPropagation()}
       >
-        <option value="">เลือก Task</option>
+        <option value="">{t("type.selectTask")}</option>
         {TASK_TEMPLATES.map((item) => (
           <option key={item.id} value={item.id}>
             {item.label}
@@ -233,10 +382,10 @@ export function TypeBlock({ block, onChange }) {
       {template ? (
         <div className="type-details" onPointerDown={(event) => event.stopPropagation()}>
           <div className="type-detail-group">
-            <h4>taskChain</h4>
+            <h4>{t("field.chain")}</h4>
             {TASK_CHAIN_FIELDS.filter((field) => template.chainFields.includes(field.key)).map((field) => (
               <label key={field.key} className="type-field">
-                <span>{field.label}</span>
+                <span>{t(FIELD_LABEL_KEYS[field.key] || field.label)}</span>
                 <FieldInput
                   field={field}
                   value={taskChain[field.key]}
@@ -249,15 +398,17 @@ export function TypeBlock({ block, onChange }) {
           {tasks.map((task, index) => (
             <div key={`${templateId}-${index}`} className="type-detail-group">
               <h4>
-                tasks[{index}]
-                {template.taskNames?.[index] ? ` · ${template.taskNames[index]}` : ""}
+                {template.taskNames?.[index]
+                  ? t("field.step", { n: index + 1, name: template.taskNames[index] })
+                  : t("field.stepOnly", { n: index + 1 })}
               </h4>
               {RCS_TASK_FIELDS.map((field) => (
                 <label key={field.key} className="type-field">
-                  <span>{field.label}</span>
+                  <span>{t(FIELD_LABEL_KEYS[field.key] || field.label)}</span>
                   <FieldInput
                     field={field}
                     value={task[field.key]}
+                    mapId={task.mapId}
                     onChange={(value) => setTask(index, field.key, value)}
                   />
                 </label>
@@ -289,19 +440,33 @@ function IoChip({ item, value, onCycle }) {
   );
 }
 
-export function IoBlock({ block, onChange }) {
+export function IoBlock({ block, onChange, hideRemove = false, title = "IOT IO", inputOnly = false }) {
   const payload = { ...emptyIoState(), ...(block.payload || {}) };
   const [adding, setAdding] = useState(false);
   const [devices, setDevices] = useState([]);
   const [catalog, setCatalog] = useState({ inputs: [], outputs: [] });
   const [ioReady, setIoReady] = useState(!payload.deviceId);
   const [loadError, setLoadError] = useState("");
-  const side = payload.side === "outputs" ? "outputs" : payload.side === "inputs" ? "inputs" : "";
+  const side = inputOnly
+    ? "inputs"
+    : payload.side === "outputs"
+      ? "outputs"
+      : payload.side === "inputs"
+        ? "inputs"
+        : "";
   const pinCatalog = side === "outputs" ? catalog.outputs : catalog.inputs;
   const values = side ? payload[side] || {} : {};
   const chosen = pinCatalog.filter((item) => isIoChosen(values[item.id]));
   const showAll = Boolean(side) && (adding || chosen.length === 0);
   const visible = showAll ? pinCatalog : chosen;
+
+  useEffect(() => {
+    if (!inputOnly || payload.side === "inputs") return;
+    onChange({
+      ...block,
+      payload: { ...payload, side: "inputs", outputs: {} },
+    });
+  }, [inputOnly, payload.side]);
 
   useEffect(() => {
     let alive = true;
@@ -332,13 +497,20 @@ export function IoBlock({ block, onChange }) {
         setCatalog(nextCatalog);
         const maps = emptyMapsFromCatalog(nextCatalog);
         const nextInputs = mergeIoMaps(maps.inputs, payload.inputs);
-        const nextOutputs = mergeIoMaps(maps.outputs, payload.outputs);
+        const nextOutputs = inputOnly ? {} : mergeIoMaps(maps.outputs, payload.outputs);
         const sameIn = Object.keys(nextInputs).join() === Object.keys(payload.inputs || {}).join();
-        const sameOut = Object.keys(nextOutputs).join() === Object.keys(payload.outputs || {}).join();
-        if (!sameIn || !sameOut) {
+        const sameOut = inputOnly
+          ? true
+          : Object.keys(nextOutputs).join() === Object.keys(payload.outputs || {}).join();
+        if (!sameIn || !sameOut || (inputOnly && payload.side !== "inputs")) {
           onChange({
             ...block,
-            payload: { ...payload, inputs: nextInputs, outputs: nextOutputs },
+            payload: {
+              ...payload,
+              ...(inputOnly ? { side: "inputs", outputs: {} } : {}),
+              inputs: nextInputs,
+              outputs: nextOutputs,
+            },
           });
         }
         setIoReady(true);
@@ -362,6 +534,7 @@ export function IoBlock({ block, onChange }) {
         deviceId: device?.id || "",
         deviceName: device?.name || "",
         deviceIp: device?.ip || "",
+        ...(inputOnly ? { side: "inputs" } : {}),
       },
     });
     setAdding(false);
@@ -387,10 +560,12 @@ export function IoBlock({ block, onChange }) {
 
   return (
     <div className="prog-block kind-io">
-      <header>
-        <span>IOT IO</span>
-        <RemoveButton id={block.id} />
-      </header>
+      {hideRemove ? null : (
+        <header>
+          <span>{title}</span>
+          <RemoveButton id={block.id} />
+        </header>
+      )}
       <select
         className="io-device-select"
         value={payload.deviceId}
@@ -413,7 +588,7 @@ export function IoBlock({ block, onChange }) {
       </select>
       {loadError ? <p className="io-device-error">{loadError}</p> : null}
 
-      {payload.deviceId ? (
+      {payload.deviceId && !inputOnly ? (
         <select
           className="io-side-select"
           value={side}
@@ -454,6 +629,7 @@ export function BlockView({ block, onChange }) {
   if (block.kind === "task") return <TaskBlock block={block} onChange={onChange} />;
   if (block.kind === "set") return <SetBlock block={block} onChange={onChange} />;
   if (block.kind === "wait") return <WaitBlock block={block} onChange={onChange} />;
+  if (block.kind === "count") return <CountBlock block={block} onChange={onChange} />;
   if (block.kind === "position") return <PositionBlock block={block} onChange={onChange} />;
   if (block.kind === "type") return <TypeBlock block={block} onChange={onChange} />;
   return <IoBlock block={block} onChange={onChange} />;

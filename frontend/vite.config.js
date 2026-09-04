@@ -10,10 +10,11 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(root, "src"),
-      "@marco/shared": path.resolve(root, "../shared"),
+      "@aitech/shared": path.resolve(root, "../shared"),
     },
   },
   server: {
+    host: true,
     port: 5173,
     proxy: {
       "/api": "http://127.0.0.1:4000",

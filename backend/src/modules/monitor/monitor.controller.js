@@ -1,0 +1,50 @@
+import * as monitorService from "./monitor.service.js";
+
+export async function get(_req, res) {
+  res.json(await monitorService.get());
+}
+
+export async function save(req, res) {
+  res.json(await monitorService.save(req.body || {}));
+}
+
+export async function setStatus(req, res) {
+  res.json(await monitorService.setStatus(req.body || {}));
+}
+
+export async function setCount(req, res) {
+  res.json(await monitorService.setCount(req.body || {}));
+}
+
+export async function listWindows(_req, res) {
+  res.json({ windows: await monitorService.listWindows() });
+}
+
+export async function listPrograms(_req, res) {
+  res.json({ programs: await monitorService.listPrograms() });
+}
+
+export async function syncRun(req, res, next) {
+  try {
+    res.json(await monitorService.syncRun(Boolean(req.body?.running)));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function uploadImage(req, res, next) {
+  try {
+    res.json(await monitorService.saveUploadedImage(req.body || {}));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function getImage(req, res) {
+  const file = monitorService.getUploadedImage(req.params.file);
+  if (!file) {
+    res.status(404).json({ error: "ไม่พบรูป" });
+    return;
+  }
+  res.type(file.mime).sendFile(file.path);
+}

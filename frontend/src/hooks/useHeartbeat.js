@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { getHeartbeat } from "@/services/heartbeatService.js";
+import { startPoll } from "@/utils/poll.js";
 
-const POLL_MS = 3000;
+const POLL_MS = 4000;
 
 function emptyItem(source) {
   return { source, online: false, status: "unknown", lastSeenAt: null };
@@ -11,6 +12,7 @@ const EMPTY = {
   amr: emptyItem("amr"),
   iot: emptyItem("iot"),
   database: emptyItem("database"),
+  rcs: emptyItem("rcs"),
 };
 
 function pickConsole(consoles, source) {
@@ -22,8 +24,7 @@ export function useHeartbeat() {
 
   useEffect(() => {
     let cancelled = false;
-
-    async function tick() {
+    const stop = startPoll(async () => {
       try {
         const data = await getHeartbeat();
         if (cancelled) return;
@@ -31,17 +32,15 @@ export function useHeartbeat() {
           amr: pickConsole(data.consoles, "amr"),
           iot: pickConsole(data.consoles, "iot"),
           database: data.database || emptyItem("database"),
+          rcs: data.rcs || emptyItem("rcs"),
         });
       } catch {
         if (!cancelled) setStatus(EMPTY);
       }
-    }
-
-    tick();
-    const timer = setInterval(tick, POLL_MS);
+    }, POLL_MS);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      stop();
     };
   }, []);
 

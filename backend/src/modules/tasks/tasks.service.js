@@ -1,7 +1,8 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { BLOCK_KINDS, OPERATION_CODES, pickTaskChain, TASK_TEMPLATES, buildTypePayload, isIoHolder, sanitizeIoState } from "@marco/shared";
+import { BLOCK_KINDS, OPERATION_CODES, pickTaskChain, TASK_TEMPLATES, buildTypePayload, isIoHolder, sanitizeIoState } from "@aitech/shared";
+import { deleteAmrDataTask, upsertAmrDataTask } from "../../db/mysql.js";
 import { createJsonStore } from "../../store/jsonStore.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -43,6 +44,12 @@ function sanitizePayload(kind, payload = {}) {
     return { code };
   }
   if (kind === "io") return sanitizeIoState(payload);
+  if (kind === "count") {
+    return {
+      programId: String(payload.programId || "").trim().slice(0, 64),
+      programName: String(payload.programName || "").trim().slice(0, 64),
+    };
+  }
   return {};
 }
 
@@ -97,9 +104,18 @@ function sanitizeHolder(block) {
   };
 }
 
+function sanitizeCountBlock(block) {
+  return {
+    id: block?.id || randomUUID(),
+    kind: "count",
+    payload: sanitizePayload("count", block?.payload),
+  };
+}
+
 function sanitizeChild(block) {
   if (block?.kind === "io") return sanitizeIo(block);
   if (block?.kind === "task") return sanitizeTask(block);
+  if (block?.kind === "count") return sanitizeCountBlock(block);
   if (isIoHolder(block?.kind)) return sanitizeHolder(block);
   return null;
 }
@@ -180,7 +196,7 @@ export function getById(id) {
   return { ...task, blocks: sanitizeBlocks(task.blocks) };
 }
 
-export function create(input = {}) {
+export async function create(input = {}) {
   const tasks = store.read();
   const now = new Date().toISOString();
   const task = {
@@ -192,10 +208,11 @@ export function create(input = {}) {
   };
   tasks.push(task);
   store.write(tasks);
+  await upsertAmrDataTask(task);
   return task;
 }
 
-export function update(id, input = {}) {
+export async function update(id, input = {}) {
   const tasks = store.read();
   const index = tasks.findIndex((task) => task.id === id);
   if (index < 0) return null;
@@ -209,13 +226,24 @@ export function update(id, input = {}) {
   };
   tasks[index] = next;
   store.write(tasks);
+  await upsertAmrDataTask(next);
   return next;
 }
 
-export function remove(id) {
+export async function remove(id) {
   const tasks = store.read();
+  const current = tasks.find((task) => task.id === id);
   const next = tasks.filter((task) => task.id !== id);
   if (next.length === tasks.length) return false;
   store.write(next);
+  await deleteAmrDataTask(current);
   return true;
+}
+
+export async function syncToDatabase() {
+  const tasks = list();
+  for (const task of tasks) {
+    await upsertAmrDataTask(task);
+  }
+  return tasks.length;
 }

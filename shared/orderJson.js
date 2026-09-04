@@ -35,6 +35,13 @@ function serializeHolder(block) {
 function serializeSequenceItem(child) {
   if (child.kind === "io") return serializeIo(child);
   if (child.kind === "set" || child.kind === "wait") return serializeHolder(child);
+  if (child.kind === "count") {
+    return {
+      kind: "count",
+      programId: child.payload?.programId || "",
+      programName: child.payload?.programName || "",
+    };
+  }
   return serializeTask(child);
 }
 
@@ -88,7 +95,18 @@ export function makeOrderId(taskName, at = new Date()) {
   return `${safeName}_${stamp}`;
 }
 
-/** Build order payload JSON saved to amr_order_run */
+/** Task-card JSON keyed by card name */
+export function buildTaskCardJson(task) {
+  const built = buildOrderJson(task, task?.id || null);
+  return {
+    name: task?.name || "",
+    taskId: task?.id || null,
+    main: built.main,
+    savedAt: built.savedAt,
+  };
+}
+
+/** Build order payload JSON */
 export function buildOrderJson(task, orderId) {
   const resolvedOrderId = orderId || task?.id || null;
   const mains = (task?.blocks || []).filter((block) => block.kind === "main");

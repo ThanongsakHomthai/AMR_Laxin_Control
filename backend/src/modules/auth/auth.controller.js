@@ -15,5 +15,7 @@ export async function login(req, res, next) {
 }
 
 export function me(req, res) {
-  res.json({ user: { username: req.user.username } });
+  const username = String(req.user?.username || "").trim();
+  const role = req.user?.role || (username === "user" ? "user" : "admin");
+  res.json({ user: { username, role } });
 }

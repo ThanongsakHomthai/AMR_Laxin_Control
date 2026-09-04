@@ -8,6 +8,22 @@ export async function list(_req, res, next) {
   }
 }
 
+export async function listConfig(_req, res, next) {
+  try {
+    res.json(await iotService.listConfig());
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function listStatusIo(req, res, next) {
+  try {
+    res.json(await iotService.listStatusIo(req.query.deviceId || req.query.id));
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function create(req, res, next) {
   try {
     res.status(201).json(await iotService.create(req.body || {}));

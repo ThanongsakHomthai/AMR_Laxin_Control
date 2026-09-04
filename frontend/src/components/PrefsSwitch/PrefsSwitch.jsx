@@ -1,0 +1,43 @@
+import { usePrefs } from "@/hooks/usePrefs.js";
+
+export function PrefsSwitch({ floating = false }) {
+  const { theme, locale, setTheme, setLocale, t } = usePrefs();
+
+  return (
+    <div className={"prefs-dock" + (floating ? " is-floating" : "")}>
+      <div className="prefs-switch" role="group" aria-label={t("prefs.theme")}>
+        <button
+          type="button"
+          className={theme === "light" ? "is-on" : ""}
+          aria-pressed={theme === "light"}
+          title={t("prefs.light")}
+          onClick={() => setTheme("light")}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 3v2M12 19v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M3 12h2M19 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          className={theme === "dark" ? "is-on" : ""}
+          aria-pressed={theme === "dark"}
+          title={t("prefs.dark")}
+          onClick={() => setTheme("dark")}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <path d="M15.5 4.5A8 8 0 1 0 19.5 15 6.4 6.4 0 0 1 15.5 4.5z" />
+          </svg>
+        </button>
+      </div>
+      <div className="prefs-switch" role="group" aria-label={t("prefs.lang")}>
+        <button type="button" className={locale === "th" ? "is-on" : ""} aria-pressed={locale === "th"} onClick={() => setLocale("th")}>
+          TH
+        </button>
+        <button type="button" className={locale === "en" ? "is-on" : ""} aria-pressed={locale === "en"} onClick={() => setLocale("en")}>
+          EN
+        </button>
+      </div>
+    </div>
+  );
+}

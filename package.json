@@ -1,15 +1,16 @@
 {
-  "name": "marco",
+  "name": "aitech",
   "private": true,
   "version": "0.1.0",
-  "description": "MARCO AGV Control Platform",
+  "description": "aitech AGV Control Platform",
   "workspaces": [
     "frontend",
     "backend",
     "shared"
   ],
   "scripts": {
-    "dev": "concurrently -n api,web -c teal,blue \"npm run dev -w backend\" \"npm run dev -w frontend\"",
+    "start": "npm run dev",
+    "dev": "concurrently -n api,web -c teal,blue \"npm run dev -w backend\" \"node scripts/wait-then.mjs 3000 npm run dev -w frontend\"",
     "dev:frontend": "npm run dev -w frontend",
     "dev:backend": "npm run dev -w backend",
     "build": "npm run build -w frontend"

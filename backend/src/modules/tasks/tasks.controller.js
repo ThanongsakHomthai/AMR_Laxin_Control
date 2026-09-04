@@ -13,13 +13,13 @@ export function get(req, res) {
   res.json(task);
 }
 
-export function create(req, res) {
-  const task = tasksService.create(req.body || {});
+export async function create(req, res) {
+  const task = await tasksService.create(req.body || {});
   res.status(201).json(task);
 }
 
-export function update(req, res) {
-  const task = tasksService.update(req.params.id, req.body || {});
+export async function update(req, res) {
+  const task = await tasksService.update(req.params.id, req.body || {});
   if (!task) {
     res.status(404).json({ error: "ไม่พบ Task นี้" });
     return;
@@ -27,8 +27,8 @@ export function update(req, res) {
   res.json(task);
 }
 
-export function remove(req, res) {
-  const ok = tasksService.remove(req.params.id);
+export async function remove(req, res) {
+  const ok = await tasksService.remove(req.params.id);
   if (!ok) {
     res.status(404).json({ error: "ไม่พบ Task นี้" });
     return;

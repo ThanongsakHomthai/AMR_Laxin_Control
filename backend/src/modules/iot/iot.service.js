@@ -1,4 +1,4 @@
-import { getPool, syncConIotData } from "../../db/mysql.js";
+import { getPool, listAmrIotStatusIo, syncConIotData } from "../../db/mysql.js";
 
 function fail(message, status = 400, field) {
   const error = new Error(message);
@@ -8,23 +8,30 @@ function fail(message, status = 400, field) {
 }
 
 function mapConfigRow(row) {
+  const error = String(row.error || "").trim();
+  const connected = Number(row.connected) === 1 && !error;
   return {
     id: String(row.id),
     ip: String(row.ip || ""),
     port: Number(row.port),
     slave_id: Number(row.slave_id),
+    error,
+    connected,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
 }
 
 function mapDataRow(row) {
+  const error = String(row.error || "").trim();
   return {
     id: String(row.id),
     name: String(row.name || row.id),
     ip: String(row.ip || ""),
     di_count: Math.max(0, Number(row.di_count) || 0),
     do_count: Math.max(0, Number(row.do_count) || 0),
+    error,
+    connected: Number(row.connected) === 1 && !error,
     synced_at: row.synced_at,
     updated_at: row.updated_at,
   };
@@ -77,7 +84,7 @@ async function findConfigById(db, id) {
 
 async function findDataById(db, id) {
   const [rows] = await db.query(
-    `SELECT id, name, ip, di_count, do_count, synced_at, updated_at
+    `SELECT id, name, ip, di_count, do_count, error, connected, synced_at, updated_at
      FROM amr_iot_data
      WHERE id = ?
      LIMIT 1`,
@@ -90,7 +97,7 @@ export async function list() {
   const db = await getPool();
   await syncConIotData(db);
   const [rows] = await db.query(
-    `SELECT id, name, ip, di_count, do_count, synced_at, updated_at
+    `SELECT id, name, ip, di_count, do_count, error, connected, synced_at, updated_at
      FROM amr_iot_data
      ORDER BY name ASC, id ASC`
   );
@@ -114,6 +121,24 @@ export async function list() {
       outputs: slotsFromCount(device.do_count, "output", saved),
     };
   });
+}
+
+export async function listStatusIo(deviceId) {
+  return listAmrIotStatusIo(deviceId);
+}
+
+export async function listConfig() {
+  const db = await getPool();
+  await syncConIotData(db);
+  const [rows] = await db.query(
+    `SELECT c.id, c.ip, c.port, c.slave_id, c.created_at, c.updated_at,
+            COALESCE(d.error, '') AS error,
+            COALESCE(d.connected, 0) AS connected
+     FROM amr_iot_config c
+     LEFT JOIN amr_iot_data d ON d.id = c.id
+     ORDER BY c.updated_at DESC, c.id ASC`
+  );
+  return rows.map(mapConfigRow);
 }
 
 export async function create(input) {
@@ -175,11 +200,11 @@ export async function remove(id) {
   return result.affectedRows > 0;
 }
 
-export async function getIoNames(id) {
+export async function getIoNames(id, options = {}) {
   const deviceId = String(id || "").trim();
   if (!deviceId) return null;
   const db = await getPool();
-  await syncConIotData(db);
+  if (options.sync !== false) await syncConIotData(db);
   const device = await findDataById(db, deviceId);
   if (!device) return null;
 
@@ -229,10 +254,12 @@ export async function saveIoNames(id, input = {}) {
   try {
     await conn.beginTransaction();
     await conn.query(`DELETE FROM amr_iot_data_io WHERE device_id = ?`, [current.device.id]);
-    for (const row of rows) {
+    if (rows.length) {
+      const placeholders = rows.map(() => "(?, ?, ?, ?)").join(", ");
+      const params = rows.flatMap((row) => [current.device.id, row.type, row.index, row.name]);
       await conn.query(
-        `INSERT INTO amr_iot_data_io (device_id, io_type, io_index, name) VALUES (?, ?, ?, ?)`,
-        [current.device.id, row.type, row.index, row.name]
+        `INSERT INTO amr_iot_data_io (device_id, io_type, io_index, name) VALUES ${placeholders}`,
+        params
       );
     }
     await conn.commit();
@@ -243,5 +270,5 @@ export async function saveIoNames(id, input = {}) {
     conn.release();
   }
 
-  return getIoNames(current.device.id);
+  return getIoNames(current.device.id, { sync: false });
 }

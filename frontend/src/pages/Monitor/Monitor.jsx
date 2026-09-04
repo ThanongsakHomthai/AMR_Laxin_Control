@@ -1,0 +1,232 @@
+import { useEffect, useRef, useState } from "react";
+import { MonitorWorkspace } from "@/components/monitor/MonitorWorkspace.jsx";
+import { getMonitor, saveMonitor, setMonitorStatus, setMonitorCount, syncMonitorRun } from "@/services/monitorService.js";
+import { getHeartbeat, offlineHeartbeatLabels } from "@/services/heartbeatService.js";
+import { pauseAmr, resumeAmr, cancelTask } from "@/services/mapService.js";
+import { usePrefs } from "@/hooks/usePrefs.js";
+
+export function Monitor() {
+  const { t } = usePrefs();
+  const pageRef = useRef(null);
+  const [widgets, setWidgets] = useState([]);
+  const [running, setRunning] = useState(false);
+  const [locked, setLocked] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [runAlert, setRunAlert] = useState(null);
+
+  useEffect(() => {
+    getMonitor()
+      .then((data) => {
+        setWidgets(Array.isArray(data?.widgets) ? data.widgets : []);
+        const live = Boolean(data?.running);
+        setRunning(live);
+        if (live) setLocked(true);
+      })
+      .catch((err) => setError(err.message));
+  }, []);
+
+  useEffect(() => {
+    function onFullscreenChange() {
+      setFullscreen(Boolean(document.fullscreenElement));
+    }
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
+  }, []);
+
+  async function enterFullscreen() {
+    setFullscreen(true);
+    try {
+      if (!document.fullscreenElement) await pageRef.current?.requestFullscreen?.();
+    } catch {
+      /* CSS fullscreen still applies */
+    }
+  }
+
+  async function exitFullscreen() {
+    setFullscreen(false);
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen?.();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function save() {
+    if (locked || running || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await saveMonitor({ widgets });
+      setWidgets(Array.isArray(next?.widgets) ? next.widgets : widgets);
+      setSaved(true);
+      setLocked(true);
+      setTimeout(() => setSaved(false), 1500);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function startRun() {
+    if (checking || busy) return;
+    setError("");
+    setChecking(true);
+    try {
+      const heartbeat = await getHeartbeat();
+      const offline = offlineHeartbeatLabels(heartbeat);
+      if (offline.length) {
+        setRunAlert(offline);
+        return;
+      }
+      const next = await syncMonitorRun(true);
+      if (Array.isArray(next?.widgets)) setWidgets(next.widgets);
+      setRunning(true);
+      await enterFullscreen();
+    } catch (err) {
+      if (Array.isArray(err.offline) && err.offline.length) {
+        setRunAlert(err.offline);
+      } else {
+        setError(err.message);
+      }
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function stopRun() {
+    setError("");
+    try {
+      await exitFullscreen();
+      const next = await syncMonitorRun(false);
+      if (Array.isArray(next?.widgets)) {
+        setWidgets(next.widgets.map((widget) => ({ ...widget, on: false })));
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  return (
+    <section
+      ref={pageRef}
+      className={
+        "page-view monitor-page" +
+        (locked ? " is-locked-editor" : "") +
+        (fullscreen ? " is-fullscreen" : "") +
+        (running ? " is-running-monitor" : "")
+      }
+    >
+      <div className="view-toolbar">
+        <div>
+          <h1>{t("nav.monitor")}</h1>
+          <p>
+            {running
+              ? t("monitor.running")
+              : saved
+                ? t("common.saved")
+                : locked
+                  ? t("monitor.locked")
+                  : t("monitor.editHint")}
+          </p>
+        </div>
+        <div className="toolbar-actions">
+          {running ? null : locked ? (
+            <button className="btn btn-ghost" type="button" onClick={() => setLocked(false)}>
+              {t("common.edit")}
+            </button>
+          ) : (
+            <button className="btn btn-primary" type="button" disabled={busy} onClick={save}>
+              {busy ? t("common.saving") : t("common.save")}
+            </button>
+          )}
+          {fullscreen ? (
+            <button className="btn btn-ghost" type="button" onClick={exitFullscreen}>
+              {t("monitor.exitFullscreen")}
+            </button>
+          ) : (
+            <button className="btn btn-ghost" type="button" onClick={enterFullscreen}>
+              {t("monitor.fullscreen")}
+            </button>
+          )}
+          {running ? (
+            <button className="btn btn-danger" type="button" onClick={stopRun}>
+              {t("monitor.stop")}
+            </button>
+          ) : locked ? (
+            <button className="btn btn-primary" type="button" disabled={checking} onClick={startRun}>
+              {checking ? t("monitor.checking") : t("monitor.start")}
+            </button>
+          ) : null}
+        </div>
+      </div>
+      {error ? (
+        <p className="login-error show" style={{ margin: "0 20px 8px" }}>
+          {error}
+        </p>
+      ) : null}
+      <MonitorWorkspace
+        widgets={widgets}
+        running={running}
+        locked={locked}
+        fullscreen={fullscreen}
+        onChange={(next) => {
+          if (!locked && !running) setWidgets(next);
+        }}
+        onStatus={(id, on) => {
+          if (!running) return;
+          setWidgets((prev) => prev.map((item) => (item.id === id ? { ...item, on } : item)));
+          setMonitorStatus(id, on).catch((err) => {
+            if (err.status === 404) return;
+            setError(err.message);
+          });
+        }}
+        onCount={(id, count, on) => {
+          if (!running) return;
+          setWidgets((prev) =>
+            prev.map((item) => (item.id === id ? { ...item, count, lastOn: on, on } : item))
+          );
+          setMonitorCount(id, count, on).catch((err) => {
+            if (err.status === 404 || err.status === 409) return;
+            setError(err.message);
+          });
+        }}
+        onCommand={async (widget) => {
+          if (!running) return;
+          const amrId = widget.amrId || "1";
+          setError("");
+          try {
+            if (widget.kind === "pause") await pauseAmr(amrId);
+            else if (widget.kind === "resume") await resumeAmr(amrId);
+            else if (widget.kind === "cancel") await cancelTask(amrId);
+          } catch (err) {
+            setError(err.message);
+            throw err;
+          }
+        }}
+      />
+      {runAlert ? (
+        <div className="confirm-overlay" onClick={() => setRunAlert(null)}>
+          <div className="confirm-dialog" onClick={(event) => event.stopPropagation()}>
+            <h3>{t("monitor.notReady")}</h3>
+            <p>{t("monitor.checkChips")}</p>
+            <p>
+              {t("monitor.offline", { list: runAlert.join(", ") })}
+            </p>
+            <div className="confirm-actions">
+              <button className="btn btn-primary" type="button" onClick={() => setRunAlert(null)}>
+                {t("common.ok")}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}

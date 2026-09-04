@@ -2,14 +2,24 @@ import { useState } from "react";
 import { Navigate } from "react-router-dom";
 import { ROUTES } from "@/constants/config.js";
 import { useAuth } from "@/hooks/useAuth.js";
+import { useSite } from "@/hooks/useSite.js";
 import { Logo } from "@/components/Logo/Logo.jsx";
+import { Loading } from "@/components/Loading/Loading.jsx";
+import { PrefsSwitch } from "@/components/PrefsSwitch/PrefsSwitch.jsx";
+import { usePrefs } from "@/hooks/usePrefs.js";
+
+const POST_LOGIN_LOADING_MS = 3000;
 
 export function Login() {
   const { user, loading, login } = useAuth();
+  const { siteTitle } = useSite();
+  const { t } = usePrefs();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const [splash, setSplash] = useState(false);
 
-  if (!loading && user) return <Navigate to={ROUTES.tasks} replace />;
+  if (splash) return <Loading />;
+  if (!loading && user) return <Navigate to={ROUTES.monitor} replace />;
 
   async function onSubmit(event) {
     event.preventDefault();
@@ -18,6 +28,9 @@ export function Login() {
     const form = new FormData(event.currentTarget);
     try {
       await login(form.get("username"), form.get("password"), form.get("remember") === "on");
+      setSplash(true);
+      await new Promise((resolve) => setTimeout(resolve, POST_LOGIN_LOADING_MS));
+      setSplash(false);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -27,17 +40,18 @@ export function Login() {
 
   return (
     <main className="login-page">
+      <PrefsSwitch floating />
       <section className="login-brand">
         <div className="brand-mark">
           <Logo size="lg" variant="login" />
           <div>
-            <div className="brand-name">MARCO</div>
+            <div className="brand-name">{siteTitle}</div>
             <div className="brand-sub">AGV Control Platform</div>
           </div>
         </div>
         <div className="brand-copy">
-          <h1>ควบคุมและโปรแกรม AGV ด้วย Task</h1>
-          <p>สร้างโปรแกรมงาน กำหนดจุด Type และ IO แล้วเชื่อมต่ออุปกรณ์ IoT จากหน้าจอเดียว</p>
+          <h1>{t("login.title")}</h1>
+          <p>{t("login.copy")}</p>
         </div>
         <div className="brand-meta">
           <span>Task Programming</span>
@@ -48,27 +62,25 @@ export function Login() {
 
       <section className="login-panel">
         <form className="login-card" onSubmit={onSubmit}>
-          <h2>เข้าสู่ระบบ</h2>
-          <p className="login-lead">กรอกบัญชีผู้ใช้เพื่อเปิดหน้าควบคุม MARCO</p>
+          <h2>{t("login.heading")}</h2>
+          <p className="login-lead">{t("login.lead", { title: siteTitle })}</p>
           {error ? <p className="login-error show">{error}</p> : null}
           <div className="field">
-            <label htmlFor="username">ชื่อผู้ใช้</label>
+            <label htmlFor="username">{t("login.user")}</label>
             <input id="username" name="username" required />
           </div>
           <div className="field">
-            <label htmlFor="password">รหัสผ่าน</label>
+            <label htmlFor="password">{t("login.pass")}</label>
             <input id="password" name="password" type="password" required />
           </div>
           <label className="field-check">
             <input name="remember" type="checkbox" />
-            จดจำฉันไว้ในเครื่องนี้
+            {t("login.remember")}
           </label>
           <button className="btn btn-primary btn-block" type="submit" disabled={pending}>
-            {pending ? "กำลังเข้าสู่ระบบ..." : "เข้าสู่ระบบ"}
+            {pending ? t("login.pending") : t("login.submit")}
           </button>
-          <div className="login-hint">
-            บัญชีทดลอง: <code>admin</code> / <code>marco</code>
-          </div>
+          <div className="login-hint">{t("login.hint")}</div>
         </form>
       </section>
     </main>

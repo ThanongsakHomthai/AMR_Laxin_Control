@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { BLOCK_KINDS, canAttach, isIoHolder } from "@marco/shared";
+import { BLOCK_KINDS, canAttach, isIoHolder } from "@aitech/shared";
 import { BlockView } from "./blocks.jsx";
 import { createBlock, insertBefore, taskHasKind, toGroupedJson } from "./blockModel.js";
+import { usePrefs } from "@/hooks/usePrefs.js";
 
 function isFormControl(target) {
   return Boolean(target?.closest?.("input, select, textarea, button, label"));
@@ -156,6 +157,7 @@ function clampZoom(value) {
 }
 
 export function BlockWorkspace({ blocks, onChange }) {
+  const { t } = usePrefs();
   const [hint, setHint] = useState("");
   const [activeDrop, setActiveDrop] = useState("");
   const [dragging, setDragging] = useState(false);
@@ -398,7 +400,7 @@ export function BlockWorkspace({ blocks, onChange }) {
     >
       <aside className="toolbox">
         <div className="cat-title">Toolbox</div>
-        <div className="toolbox-order">ลากวางตามลำดับ · จับค้างแล้วจะเห็นเส้นแทรก</div>
+        <div className="toolbox-order">{t("block.toolboxHint")}</div>
         {BLOCK_KINDS.map((item) => (
           <div
             key={item.kind}
@@ -410,7 +412,7 @@ export function BlockWorkspace({ blocks, onChange }) {
             }}
           >
             <strong>{item.label}</strong>
-            <span>{item.hint}</span>
+            <span>{t(`block.hint.${item.kind}`)}</span>
           </div>
         ))}
       </aside>
@@ -428,17 +430,17 @@ export function BlockWorkspace({ blocks, onChange }) {
         onAuxClick={(event) => event.preventDefault()}
       >
         <div className="canvas-controls">
-          <button className="btn btn-ghost canvas-btn" type="button" onClick={() => zoomBy(-ZOOM_STEP)} title="ซูมออก">
+          <button className="btn btn-ghost canvas-btn" type="button" onClick={() => zoomBy(-ZOOM_STEP)} title={t("block.zoomOut")}>
             −
           </button>
-          <button className="btn btn-ghost canvas-btn zoom-label" type="button" onClick={resetView} title="รีเซ็ตมุมมอง">
+          <button className="btn btn-ghost canvas-btn zoom-label" type="button" onClick={resetView} title={t("block.zoomReset")}>
             {Math.round(zoom * 100)}%
           </button>
-          <button className="btn btn-ghost canvas-btn" type="button" onClick={() => zoomBy(ZOOM_STEP)} title="ซูมเข้า">
+          <button className="btn btn-ghost canvas-btn" type="button" onClick={() => zoomBy(ZOOM_STEP)} title={t("block.zoomIn")}>
             +
           </button>
         </div>
-        <div className="canvas-hint">เลื่อน: ลากพื้นว่าง · ซูม: ลูกกลิ้ง · สลับลำดับ: ลากแล้ววางที่เส้น</div>
+        <div className="canvas-hint">{t("block.canvasHint")}</div>
 
         <div
           className="canvas-surface"
@@ -455,7 +457,7 @@ export function BlockWorkspace({ blocks, onChange }) {
                 parentKind="root"
                 parentId="root"
                 variant="empty"
-                label="ลาก Main มาวางเพื่อเริ่มโปรแกรม"
+                label={t("block.dropMain")}
                 active={dropActive("root", "root")}
               />
             ) : (
@@ -468,7 +470,7 @@ export function BlockWorkspace({ blocks, onChange }) {
                 </div>
 
                 <div className="nest-panel under-main">
-                  <div className="nest-title">ลำดับใต้ Main</div>
+                  <div className="nest-title">{t("block.underMain")}</div>
 
                   {children.map((child) => (
                     <div key={child.id}>
@@ -561,7 +563,7 @@ export function BlockWorkspace({ blocks, onChange }) {
                         </div>
                       ) : (
                         <div
-                          className="workspace-block io-under-main"
+                          className={"workspace-block" + (child.kind === "count" ? "" : " io-under-main")}
                           data-block={child.id}
                           draggable
                           onDragStart={(event) => startMoveDrag(event, child.id)}
@@ -586,8 +588,8 @@ export function BlockWorkspace({ blocks, onChange }) {
       </section>
 
       <aside className="preview-panel">
-        <div className="section-title">JSON ส่งงาน</div>
-        <p className="section-help">ตามลำดับกล่อง Main → Task → Type</p>
+        <div className="section-title">{t("block.jsonTitle")}</div>
+        <p className="section-help">{t("block.jsonHelp")}</p>
         <pre className="code-preview">{JSON.stringify(grouped, null, 2)}</pre>
         <div className="legend">
           <div>
@@ -596,7 +598,7 @@ export function BlockWorkspace({ blocks, onChange }) {
           </div>
           <div>
             <i style={{ background: "#f5c542" }} />
-            Task · Set · Wait
+            Task · Set · Wait · Count
           </div>
           <div>
             <i style={{ background: "#64748b" }} />
@@ -612,7 +614,7 @@ function dropRuleMessage(parentKind, childKind) {
   if (parentKind === "root" && childKind !== "main") return "พื้นที่หลักรับได้เฉพาะ Main";
   if (parentKind === "main") {
     if (childKind === "io") return "IOT IO ต่อได้เฉพาะใต้ Set หรือ Wait";
-    return "Main รับได้เฉพาะ Task, Set และ Wait";
+    return "Main รับได้เฉพาะ Task, Set, Wait และ Count";
   }
   if (parentKind === "task") {
     if (childKind === "io") return "IOT IO ต่อได้เฉพาะใต้ Set หรือ Wait";
@@ -622,6 +624,7 @@ function dropRuleMessage(parentKind, childKind) {
     return `${parentKind === "set" ? "Set" : "Wait"} รับได้เฉพาะ IOT IO`;
   }
   if (childKind === "io") return "IOT IO ต่อได้เฉพาะใต้ Set หรือ Wait";
+  if (childKind === "count") return "Count ต่อได้เฉพาะใต้ Main";
   if (isIoHolder(childKind)) return `${childKind === "set" ? "Set" : "Wait"} ต่อได้เฉพาะใต้ Main`;
   return "ตำแหน่งวางไม่ถูกต้องตามกฎการต่อบล็อก";
 }
