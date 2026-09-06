@@ -593,11 +593,11 @@ export function BlockWorkspace({ blocks, onChange }) {
         <pre className="code-preview">{JSON.stringify(grouped, null, 2)}</pre>
         <div className="legend">
           <div>
-            <i style={{ background: "#5eead4" }} />
+            <i style={{ background: "var(--accent)" }} />
             Main
           </div>
           <div>
-            <i style={{ background: "#f5c542" }} />
+            <i style={{ background: "var(--focus)" }} />
             Task · Set · Wait · Count
           </div>
           <div>

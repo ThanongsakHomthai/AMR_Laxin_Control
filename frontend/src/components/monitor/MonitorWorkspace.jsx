@@ -82,23 +82,67 @@ function wrapRotation(value) {
   return next;
 }
 
-function defaultFillColor(kind) {
-  if (kind === "button" || isCommandKind(kind) || kind === "battery" || kind === "numeric") return "#12353a";
-  if (kind === "line") return "#94a3b8";
+function currentTheme() {
+  return document.documentElement.dataset.theme === "light" ? "light" : "dark";
+}
+
+function isTransparentColor(value) {
+  const raw = String(value || "").trim().toLowerCase();
+  return !raw || raw === "transparent";
+}
+
+function hexLuminance(color) {
+  const hex = toColorInput(color, "");
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return null;
+  const channel = (start) => {
+    const value = parseInt(hex.slice(start, start + 2), 16) / 255;
+    return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
+}
+
+function contrastRatio(a, b) {
+  const max = Math.max(a, b);
+  const min = Math.min(a, b);
+  return (max + 0.05) / (min + 0.05);
+}
+
+function hasDarkFill(kind) {
+  return kind === "button" || isCommandKind(kind) || kind === "battery" || kind === "numeric";
+}
+
+function defaultFillColor(kind, theme = currentTheme()) {
+  if (hasDarkFill(kind)) return theme === "light" ? "#4d55f3" : "#12353a";
+  if (kind === "line") return theme === "light" ? "#8e96ff" : "#94a3b8";
   return "transparent";
 }
 
-function defaultBorderColor(kind) {
-  if (kind === "button" || isCommandKind(kind) || kind === "battery" || kind === "numeric") return "#5eead4";
+function defaultBorderColor(kind, theme = currentTheme()) {
+  if (hasDarkFill(kind)) return theme === "light" ? "#3b43e0" : "#5eead4";
   if (kind === "line") return "transparent";
-  if (kind === "lamp" || kind === "image") return "#64748b";
+  if (kind === "lamp" || kind === "image") return theme === "light" ? "#8e96ff" : "#64748b";
   return "transparent";
 }
 
-function defaultFrontColor(kind) {
+function defaultFrontColor(kind, theme = currentTheme()) {
+  if (kind === "line") return theme === "light" ? "#4d55f3" : "#94a3b8";
+  if (theme === "light") {
+    if (hasDarkFill(kind)) return "#ffffff";
+    return "#1a1c3d";
+  }
   if (kind === "datetime" || kind === "numeric") return "#5eead4";
-  if (kind === "line") return "#94a3b8";
   return "#e8eef7";
+}
+
+function readableFrontColor(front, fill, kind, theme = currentTheme()) {
+  const chosen = front || defaultFrontColor(kind, theme);
+  const board = theme === "light" ? "#f7f9fc" : "#0c1017";
+  const bg = isTransparentColor(fill) ? board : fill;
+  const bgLum = hexLuminance(bg);
+  const fgLum = hexLuminance(chosen);
+  if (bgLum == null || fgLum == null) return chosen;
+  if (contrastRatio(bgLum, fgLum) >= 3) return chosen;
+  return bgLum > 0.45 ? "#1a1c3d" : "#f8fafc";
 }
 
 function toColorInput(value, fallback) {
@@ -110,11 +154,11 @@ function toColorInput(value, fallback) {
   return fallback;
 }
 
-function widgetFrameStyle(widget) {
+function widgetFrameStyle(widget, theme = currentTheme()) {
   const shape = widget.shape || "round";
   const radius = shape === "ellipse" ? 999 : shape === "rect" ? 0 : Number(widget.radius) || 8;
-  const fill = widget.fillColor || defaultFillColor(widget.kind);
-  const border = widget.borderColor || defaultBorderColor(widget.kind);
+  const fill = widget.fillColor || defaultFillColor(widget.kind, theme);
+  const border = widget.borderColor || defaultBorderColor(widget.kind, theme);
   return {
     left: widget.x,
     top: widget.y,
@@ -124,7 +168,7 @@ function widgetFrameStyle(widget) {
     transform: widget.rotation ? `rotate(${widget.rotation}deg)` : undefined,
     background: fill,
     border: border === "transparent" ? "1px solid transparent" : `1px solid ${border}`,
-    color: widget.frontColor || defaultFrontColor(widget.kind),
+    color: readableFrontColor(widget.frontColor, fill, widget.kind, theme),
     boxSizing: "border-box",
     overflow: widget.kind === "image" ? "hidden" : undefined,
   };
@@ -602,7 +646,7 @@ function WidgetBody({ widget, running, now, onSetOn, onCommand, ioStatus, comman
 }
 
 export function MonitorWorkspace({ widgets, onChange, onStatus, onCount, onCommand, running, locked = false, fullscreen = false }) {
-  const { t } = usePrefs();
+  const { t, theme } = usePrefs();
   const canEdit = !locked && !running;
   const [parks, setParks] = useState([]);
   const [amrs, setAmrs] = useState([]);
@@ -1326,7 +1370,7 @@ export function MonitorWorkspace({ widgets, onChange, onStatus, onCount, onComma
                   (selectedId === widget.id || settingsId === widget.id ? " is-selected" : "") +
                   (running ? " is-live" : "")
                 }
-                style={widgetFrameStyle(widget)}
+                style={widgetFrameStyle(widget, theme)}
                 onPointerDown={(event) => startWidgetDrag(event, widget)}
                 onDoubleClick={() => {
                   if (canEdit) setSettingsId(widget.id);

@@ -1848,99 +1848,444 @@ img {
 }
 
 html[data-theme="light"] .app-loading {
-  background:
-    radial-gradient(ellipse at 50% 42%, rgba(186, 230, 224, 0.7) 0%, rgba(238, 243, 247, 0.96) 52%, #e8eef4 100%);
+  background-color: #f7f9fc;
+  background-image:
+    radial-gradient(circle at 18% 12%, rgba(77, 85, 243, 0.1) 0%, transparent 32%),
+    radial-gradient(circle at 86% 88%, rgba(142, 150, 255, 0.1) 0%, transparent 34%),
+    linear-gradient(rgba(247, 249, 252, 0.55), rgba(247, 249, 252, 0.72)),
+    url("../assets/images/Background-light.png");
+  background-size: cover;
+  background-position: center;
+}
+
+html[data-theme="light"] .app-loading-title {
+  text-shadow: none;
+  color: var(--text);
+}
+
+html[data-theme="light"] .app-loading-track {
+  background: rgba(77, 85, 243, 0.12);
+  box-shadow: none;
 }
 
 html[data-theme="light"] .login-page {
+  background-color: #f7f9fc;
   background-image:
-    linear-gradient(90deg, rgba(238, 243, 247, 0.35) 0%, rgba(238, 243, 247, 0.62) 55%, rgba(238, 243, 247, 0.9) 100%),
-    url("../assets/images/Background.jfif");
+    linear-gradient(rgba(247, 249, 252, 0.42), rgba(247, 249, 252, 0.62)),
+    url("../assets/images/Background-light.png");
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+html[data-theme="light"] .login-brand {
+  background: linear-gradient(180deg, #0d0e35 0%, #17194d 100%);
+  border-right: 0;
+  color: #fff;
+}
+
+html[data-theme="light"] .login-brand .brand-name,
+html[data-theme="light"] .login-brand .brand-copy h1 {
+  color: #fff;
+}
+
+html[data-theme="light"] .login-brand .brand-sub,
+html[data-theme="light"] .login-brand .brand-copy p,
+html[data-theme="light"] .login-brand .brand-meta {
+  color: rgba(255, 255, 255, 0.62);
 }
 
 html[data-theme="light"] .login-panel {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.55), rgba(238, 243, 247, 0.88));
+  background: transparent;
 }
 
 html[data-theme="light"] .login-card {
-  background: rgba(255, 255, 255, 0.86);
-  border-color: rgba(197, 208, 220, 0.9);
+  background: #fff;
+  border: 0;
+  border-radius: 24px;
+  box-shadow: 0 18px 50px rgba(26, 28, 61, 0.08);
+  backdrop-filter: none;
+}
+
+html[data-theme="light"] .logo-mark {
+  color: #fff;
+}
+
+html[data-theme="light"] .login-error,
+html[data-theme="light"] .btn-danger {
+  color: var(--danger-text);
+}
+
+html[data-theme="light"] .btn {
+  border-radius: 12px;
+}
+
+html[data-theme="light"] .btn-primary {
+  color: #fff;
+  box-shadow: 0 8px 18px rgba(77, 85, 243, 0.28);
+}
+
+html[data-theme="light"] .btn-ghost {
+  background: #fff;
+  border-color: transparent;
+  box-shadow: 0 8px 20px rgba(26, 28, 61, 0.05);
+}
+
+html[data-theme="light"] .btn-primary:hover {
+  background: var(--accent-hover);
+}
+
+html[data-theme="light"] .btn-ghost:hover {
+  background: #fff;
+  border-color: transparent;
+  box-shadow: 0 10px 24px rgba(26, 28, 61, 0.08);
 }
 
 html[data-theme="light"] .app-shell {
+  grid-template-columns: 252px minmax(0, 1fr);
+  grid-template-rows: var(--header-h) minmax(0, 1fr);
+  background-color: #f7f9fc;
   background-image:
-    linear-gradient(rgba(238, 243, 247, 0.82), rgba(238, 243, 247, 0.9)),
-    url("../assets/images/Background.jfif");
+    linear-gradient(rgba(247, 249, 252, 0.72), rgba(247, 249, 252, 0.82)),
+    url("../assets/images/Background-light.png");
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+html[data-theme="light"] .app-body {
+  display: contents;
+}
+
+html[data-theme="light"] .app-nav {
+  grid-column: 1;
+  grid-row: 1 / -1;
+  margin: 14px 8px 14px 14px;
+  padding: 18px 12px;
+  min-height: 0;
+  overflow: auto;
+  border: 0;
+  border-radius: 28px;
+  background: linear-gradient(180deg, #0d0e35 0%, #17194d 100%);
+  box-shadow: 0 18px 40px rgba(13, 14, 53, 0.22);
+  backdrop-filter: none;
 }
 
 html[data-theme="light"] .app-header {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(244, 247, 250, 0.86) 100%);
-  border-bottom-color: rgba(15, 157, 138, 0.18);
+  grid-column: 2;
+  grid-row: 1;
+  padding: 0 18px 0 10px;
+  background: transparent;
+  border-bottom: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+html[data-theme="light"] .app-main {
+  grid-column: 2;
+  grid-row: 2;
+  min-height: 0;
+  padding: 4px 18px 16px 10px;
+}
+
+html[data-theme="light"] .app-header::after,
+html[data-theme="light"] .header-left::before,
+html[data-theme="light"] .header-left::after,
+html[data-theme="light"] .header-right::before,
+html[data-theme="light"] .header-right::after {
+  display: none;
+}
+
+html[data-theme="light"] .app-logo-wrap {
+  background: #fff;
+  border-color: transparent;
+  box-shadow: 0 10px 24px rgba(26, 28, 61, 0.08);
 }
 
 html[data-theme="light"] .header-left,
 html[data-theme="light"] .header-right {
-  background: linear-gradient(180deg, rgba(15, 157, 138, 0.08), rgba(255, 255, 255, 0.5));
-  border-color: rgba(15, 157, 138, 0.22);
+  background: #fff;
+  border: 0;
+  box-shadow: var(--shadow-none);
+  border-radius: 20px;
+}
+
+html[data-theme="light"] .header-brand {
+  gap: 14px;
+  padding: 8px 16px;
+  background: transparent;
+  box-shadow: none;
 }
 
 html[data-theme="light"] .header-title {
-  background-image: linear-gradient(105deg, #0f766e 0%, #0e7490 42%, #6d28d9 100%);
+  background-image: linear-gradient(
+    105deg,
+    #0f766e 0%,
+    #4d55f3 42%,
+    #6d28d9 76%,
+    #0e7490 100%
+  );
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  filter: none;
+  padding: 6px 18px 12px;
+}
+
+html[data-theme="light"] .header-title::before {
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(77, 85, 243, 0.35),
+    rgba(109, 40, 217, 0.35),
+    transparent
+  );
+}
+
+html[data-theme="light"] .header-title::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(15, 118, 110, 0.35) 18%,
+    #4d55f3 50%,
+    #8e96ff 72%,
+    transparent 100%
+  );
+  box-shadow: none;
 }
 
 html[data-theme="light"] .status-chip,
 html[data-theme="light"] .prefs-switch {
-  background: #ffffff;
-  border-color: #6f8f88;
-  color: #16342f;
+  background: #f7f9fc;
+  border: 0;
+  color: var(--text-2);
+  box-shadow: none;
+}
+
+html[data-theme="light"] .status-chip {
+  border-radius: 999px;
 }
 
 html[data-theme="light"] .status-chip.is-online {
-  color: #0d4f3f;
-  border-color: #2a8f6e;
-  background: #f3fbf7;
+  color: #047857;
+  background: rgba(16, 185, 129, 0.12);
   box-shadow: none;
 }
 
 html[data-theme="light"] .status-chip.is-offline {
-  color: #8a2424;
-  border-color: #c56a6a;
-  background: #fff5f5;
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.1);
+}
+
+html[data-theme="light"] .prefs-switch {
+  border-radius: 12px;
+  overflow: hidden;
 }
 
 html[data-theme="light"] .prefs-switch button {
-  color: #2a3d4e;
+  color: var(--muted);
 }
 
 html[data-theme="light"] .prefs-switch button.is-on {
-  background: rgba(11, 124, 108, 0.14);
-  color: #0b7c6c;
+  background: var(--accent);
+  color: #fff;
+  box-shadow: none;
 }
 
-html[data-theme="light"] .app-nav {
-  background: rgba(255, 255, 255, 0.86);
+html[data-theme="light"] .nav-label {
+  color: rgba(255, 255, 255, 0.38);
+}
+
+html[data-theme="light"] .nav-btn {
+  color: rgba(255, 255, 255, 0.82);
+  border-radius: 16px;
+}
+
+html[data-theme="light"] .nav-btn span {
+  color: rgba(255, 255, 255, 0.4);
+}
+
+html[data-theme="light"] .nav-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+html[data-theme="light"] .nav-btn.active {
+  background: rgba(77, 85, 243, 0.22);
+  border-color: transparent;
+  color: #fff;
+}
+
+html[data-theme="light"] .nav-icon {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: transparent;
+  color: rgba(255, 255, 255, 0.88);
+  border-radius: 12px;
+}
+
+html[data-theme="light"] .nav-btn.active .nav-icon {
+  background: #4d55f3;
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 8px 18px rgba(77, 85, 243, 0.45);
+}
+
+html[data-theme="light"] .nav-sub {
+  border-left-color: rgba(255, 255, 255, 0.12);
+}
+
+html[data-theme="light"] .nav-sub-link {
+  color: rgba(255, 255, 255, 0.62);
+}
+
+html[data-theme="light"] .nav-sub-link:hover,
+html[data-theme="light"] .nav-sub-link.active {
+  background: rgba(77, 85, 243, 0.22);
+  color: #fff;
+  border-color: transparent;
 }
 
 html[data-theme="light"] .user-chip {
-  background: rgba(109, 40, 217, 0.08);
-  border-color: rgba(109, 40, 217, 0.28);
-  color: #4c1d95;
+  background: rgba(77, 85, 243, 0.1);
+  border: 0;
+  color: #4d55f3;
+  box-shadow: none;
+  border-radius: 999px;
+}
+
+html[data-theme="light"] .user-chip::before {
+  background: #4d55f3;
+  box-shadow: none;
 }
 
 html[data-theme="light"] .header-right .btn-ghost {
-  color: #0b7c6c;
-  background: rgba(11, 124, 108, 0.1);
-  border-color: rgba(11, 124, 108, 0.35);
+  color: #4d55f3;
+  background: rgba(77, 85, 243, 0.1);
+  border: 0;
+  box-shadow: none;
 }
 
-html[data-theme="light"] .stack-placeholder {
-  background: rgba(255, 255, 255, 0.78);
-  color: #2a3d4e;
-  border-color: #6f8296;
+html[data-theme="light"] .header-right .btn-ghost:hover {
+  background: rgba(77, 85, 243, 0.16);
+  box-shadow: none;
 }
 
-html[data-theme="light"] .nav-btn span,
+html[data-theme="light"] .view-toolbar {
+  background: #fff;
+  border: 0;
+  border-radius: 20px;
+  margin: 0 0 4px;
+  padding: 14px 18px;
+  box-shadow: var(--shadow-none);
+  backdrop-filter: none;
+}
+
+html[data-theme="light"] .blocks-layout,
+html[data-theme="light"] .iot-layout,
+html[data-theme="light"] .monitor-layout {
+  gap: 12px;
+}
+
+html[data-theme="light"] .toolbox,
+html[data-theme="light"] .preview-panel,
+html[data-theme="light"] .workspace,
+html[data-theme="light"] .iot-form,
+html[data-theme="light"] .iot-list,
+html[data-theme="light"] .code-preview {
+  background: #fff;
+  border: 0;
+  border-radius: 20px;
+  box-shadow: var(--shadow-none);
+  backdrop-filter: none;
+}
+
+html[data-theme="light"] .workspace {
+  background-color: #fff;
+  background-image:
+    radial-gradient(circle at 1px 1px, rgba(26, 28, 61, 0.06) 1px, transparent 0);
+  background-size: 24px 24px;
+}
+
+html[data-theme="light"] .stack-placeholder,
+html[data-theme="light"] .empty-list {
+  background: #fff;
+  color: var(--text-2);
+  border-color: transparent;
+  box-shadow: var(--shadow-none);
+}
+
+html[data-theme="light"] .device-card,
+html[data-theme="light"] .iot-config-box,
+html[data-theme="light"] .login-hint {
+  background: #fff;
+  border-color: transparent;
+  box-shadow: var(--shadow-none);
+}
+
+html[data-theme="light"] .device-io-block {
+  box-shadow: 0 2px 8px rgba(26, 28, 61, 0.08);
+}
+
+html[data-theme="light"] .device-io-block.is-di {
+  border-color: rgba(77, 85, 243, 0.22);
+}
+
+html[data-theme="light"] .device-io-block.is-do {
+  border-color: rgba(142, 150, 255, 0.35);
+}
+
+html[data-theme="light"] .iot-conn-status.is-connect,
+html[data-theme="light"] .conn-result.ok {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.12);
+}
+
+html[data-theme="light"] .iot-conn-status.is-disconnect,
+html[data-theme="light"] .conn-result.fail {
+  color: var(--danger-text);
+}
+
+html[data-theme="light"] .tag.mqtt { color: #047857; }
+html[data-theme="light"] .tag.http { color: #4d55f3; }
+html[data-theme="light"] .tag.tcp { color: #6366f1; }
+html[data-theme="light"] .tag.modbus { color: #8e96ff; }
+html[data-theme="light"] .tag.ws { color: #3730a3; }
+
+html[data-theme="light"] .code-preview {
+  background: #fff;
+  border-color: transparent;
+  box-shadow: var(--shadow-none);
+}
+
+html[data-theme="light"] .iot-pager-page.is-active {
+  background: var(--accent);
+  color: #fff;
+}
+
 html[data-theme="light"] .section-help,
 html[data-theme="light"] .field-hint {
-  color: #334556;
+  color: var(--muted);
+}
+
+@media (max-width: 860px) {
+  html[data-theme="light"] .app-shell {
+    grid-template-columns: 1fr;
+    grid-template-rows: var(--header-h) auto minmax(0, 1fr);
+  }
+
+  html[data-theme="light"] .app-header {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  html[data-theme="light"] .app-nav {
+    grid-column: 1;
+    grid-row: 2;
+    margin: 0 12px 8px;
+    border-radius: 20px;
+    flex-direction: row;
+  }
+
+  html[data-theme="light"] .app-main {
+    grid-column: 1;
+    grid-row: 3;
+  }
 }
