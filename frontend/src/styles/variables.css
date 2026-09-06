@@ -1,4 +1,26 @@
+@property --bg { syntax: "<color>"; inherits: true; initial-value: #0c1017; }
+@property --bg-elevated { syntax: "<color>"; inherits: true; initial-value: #121821; }
+@property --surface { syntax: "<color>"; inherits: true; initial-value: #171e29; }
+@property --surface-2 { syntax: "<color>"; inherits: true; initial-value: #1d2633; }
+@property --line { syntax: "<color>"; inherits: true; initial-value: #2a3444; }
+@property --line-strong { syntax: "<color>"; inherits: true; initial-value: #3a4658; }
+@property --text { syntax: "<color>"; inherits: true; initial-value: #eef2f7; }
+@property --text-2 { syntax: "<color>"; inherits: true; initial-value: #b7c2d3; }
+@property --muted { syntax: "<color>"; inherits: true; initial-value: #7d8aa0; }
+@property --accent { syntax: "<color>"; inherits: true; initial-value: #5eead4; }
+@property --accent-dim { syntax: "<color>"; inherits: true; initial-value: rgba(94, 234, 212, 0.12); }
+@property --accent-hover { syntax: "<color>"; inherits: true; initial-value: #99f6e4; }
+@property --focus { syntax: "<color>"; inherits: true; initial-value: #f5c542; }
+@property --glass { syntax: "<color>"; inherits: true; initial-value: #121821; }
+@property --box-face { syntax: "<color>"; inherits: true; initial-value: #141b27; }
+@property --control-bg { syntax: "<color>"; inherits: true; initial-value: #080c14; }
+@property --overlay-strong { syntax: "<color>"; inherits: true; initial-value: #0c1017; }
+@property --header-h { syntax: "<length>"; inherits: true; initial-value: 100px; }
+@property --radius { syntax: "<length>"; inherits: true; initial-value: 20px; }
+@property --radius-sm { syntax: "<length>"; inherits: true; initial-value: 12px; }
+
 :root {
+  color-scheme: dark;
   --bg: #0c1017;
   --bg-elevated: #121821;
   --surface: #171e29;
@@ -32,13 +54,13 @@
   --sensor: #8b6cc9;
   --iot: #1db8a0;
   --event: #e06a45;
-  --radius: 10px;
-  --radius-sm: 6px;
+  --radius: 20px;
+  --radius-sm: 12px;
   --font: "Prompt", "Inter", sans-serif;
   --mono: "Inter", "Prompt", sans-serif;
-  --header-h: 92px;
-  --nav-w: 236px;
-  --shadow-none: none;
+  --header-h: 100px;
+  --nav-w: 252px;
+  --shadow-none: 0 4px 10px rgba(0, 0, 0, 0), 0 14px 32px rgba(0, 0, 0, 0);
   --glass: rgba(18, 24, 33, 0.82);
   --overlay-strong: rgba(12, 16, 23, 0.86);
 }
@@ -76,7 +98,4 @@ html[data-theme="light"] {
   --glass: #ffffff;
   --overlay-strong: rgba(13, 14, 53, 0.4);
   --shadow-none: 0 4px 10px rgba(26, 28, 61, 0.07), 0 14px 32px rgba(26, 28, 61, 0.11);
-  --radius: 20px;
-  --radius-sm: 12px;
-  --header-h: 100px;
 }

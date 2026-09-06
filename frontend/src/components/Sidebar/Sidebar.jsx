@@ -9,10 +9,6 @@ export function Sidebar() {
   const { t } = usePrefs();
   const { user } = useAuth();
   const admin = isAdmin(user);
-  const orderActive =
-    pathname === ROUTES.tasks ||
-    pathname === ROUTES.autoCondition ||
-    pathname.startsWith(`${ROUTES.tasks}/`);
   const semiActive = pathname === ROUTES.tasks || /^\/tasks\/[^/]+$/.test(pathname);
 
   return (
@@ -34,7 +30,7 @@ export function Sidebar() {
       {admin ? (
         <>
           <div className="nav-group">
-            <div className={"nav-btn nav-group-head" + (orderActive ? " active" : "")}>
+            <div className="nav-btn nav-group-head">
               <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
                 <rect x="3" y="4" width="8" height="6" rx="1.5" />
                 <rect x="13" y="4" width="8" height="6" rx="1.5" />

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LOCALE_KEY, THEME_KEY } from "@/constants/config.js";
 import { translate } from "@/i18n/messages.js";
 
@@ -21,8 +21,10 @@ function readLocale() {
 }
 
 function applyTheme(theme) {
-  document.documentElement.dataset.theme = theme;
-  document.documentElement.style.colorScheme = theme;
+  const root = document.documentElement;
+  root.dataset.theme = theme;
+  root.style.colorScheme = theme;
+  root.style.removeProperty("background");
 }
 
 function applyLocale(locale) {
@@ -32,6 +34,7 @@ function applyLocale(locale) {
 export function PrefsProvider({ children }) {
   const [theme, setThemeState] = useState(readTheme);
   const [locale, setLocaleState] = useState(readLocale);
+  const prevTheme = useRef(theme);
 
   useEffect(() => {
     applyTheme(theme);
@@ -40,6 +43,21 @@ export function PrefsProvider({ children }) {
     } catch {
       /* ignore */
     }
+
+    const changed = prevTheme.current !== theme;
+    prevTheme.current = theme;
+    if (!changed) return;
+
+    const root = document.documentElement;
+    root.classList.add("theme-switching");
+    const timer = window.setTimeout(() => {
+      root.classList.remove("theme-switching");
+    }, 420);
+
+    return () => {
+      window.clearTimeout(timer);
+      root.classList.remove("theme-switching");
+    };
   }, [theme]);
 
   useEffect(() => {

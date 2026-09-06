@@ -9,12 +9,27 @@
         try {
           var theme = localStorage.getItem("aitech.theme") === "light" ? "light" : "dark";
           var locale = localStorage.getItem("aitech.locale") === "en" ? "en" : "th";
-          document.documentElement.dataset.theme = theme;
-          document.documentElement.lang = locale;
-          document.documentElement.style.colorScheme = theme;
-        } catch (e) {}
+          var root = document.documentElement;
+          root.dataset.theme = theme;
+          root.lang = locale;
+          root.style.colorScheme = theme;
+        } catch (e) {
+          document.documentElement.style.colorScheme = "dark";
+        }
       })();
     </script>
+    <style>
+      html, body, #root {
+        background: #0c1017;
+        color-scheme: dark;
+      }
+      html[data-theme="light"],
+      html[data-theme="light"] body,
+      html[data-theme="light"] #root {
+        background: #f7f9fc;
+        color-scheme: light;
+      }
+    </style>
     <link rel="icon" type="image/jpeg" href="/src/assets/icons/Favicon4.png" />
     <link rel="apple-touch-icon" href="/src/assets/icons/Favicon4.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
