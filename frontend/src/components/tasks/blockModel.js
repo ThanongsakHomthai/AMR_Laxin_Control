@@ -1,4 +1,4 @@
-import { emptyIoState, isIoHolder, serializeIoBlock, serializeTypePayload } from "@aitech/shared";
+import { emptyIoState, isIoHolder, serializeIoBlock, serializeTypePayload, serializeWordLampBlock } from "@aitech/shared";
 import { newId } from "@/utils/id.js";
 
 export function createBlock(kind, extraPayload = {}) {
@@ -8,6 +8,7 @@ export function createBlock(kind, extraPayload = {}) {
     set: { name: "Set" },
     wait: { name: "Wait" },
     count: { programId: "", programName: "" },
+    wordlamp: { itemId: "", name: "", value: "" },
     position: { value: "" },
     type: { code: "O0" },
     io: emptyIoState(),
@@ -21,6 +22,11 @@ export function createBlock(kind, extraPayload = {}) {
 
 function serializeIo(block) {
   return serializeIoBlock(block);
+}
+
+function serializeSetWaitChild(block) {
+  if (block?.kind === "wordlamp") return serializeWordLampBlock(block);
+  return serializeIo(block);
 }
 
 function serializeStep(block) {
@@ -46,7 +52,7 @@ function serializeHolder(block) {
   return {
     kind: block.kind,
     name: block.payload?.name || "",
-    ios: (block.children || []).map(serializeIo),
+    ios: (block.children || []).map(serializeSetWaitChild),
   };
 }
 
@@ -60,6 +66,7 @@ function serializeCount(block) {
 
 function serializeSequenceItem(child) {
   if (child.kind === "io") return serializeIo(child);
+  if (child.kind === "wordlamp") return serializeWordLampBlock(child);
   if (isIoHolder(child.kind)) return serializeHolder(child);
   if (child.kind === "count") return serializeCount(child);
   return serializeTask(child);
@@ -87,7 +94,7 @@ export function countBlocks(blocks) {
       sum +
       1 +
       children.reduce((inner, child) => {
-        if (child.kind === "io") return inner + 1;
+        if (child.kind === "io" || child.kind === "wordlamp") return inner + 1;
         if (isIoHolder(child.kind)) return inner + 1 + (child.children?.length || 0);
         if (child.kind === "count") return inner + 1;
         return inner + 1 + (child.steps?.length || 0);
@@ -113,4 +120,20 @@ export function insertBefore(list, item, beforeId) {
   }
   copy.splice(index, 0, item);
   return copy;
+}
+
+/** Deep-clone a block tree with fresh ids (for copy/paste). */
+export function cloneBlockWithNewIds(block) {
+  if (!block || typeof block !== "object") return null;
+  const next = {
+    ...structuredClone(block),
+    id: newId(),
+  };
+  if (Array.isArray(block.children)) {
+    next.children = block.children.map((child) => cloneBlockWithNewIds(child)).filter(Boolean);
+  }
+  if (Array.isArray(block.steps)) {
+    next.steps = block.steps.map((step) => cloneBlockWithNewIds(step)).filter(Boolean);
+  }
+  return next;
 }

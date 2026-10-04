@@ -1,0 +1,69 @@
+ล็อกโค้ดบน Ubuntu (ทำให้แก้ยาก — ไม่ใช่ถอดไม่ได้ถ้ามีสิทธิ์ root)
+
+จำกัด
+  คนที่มี sudo / root ยังดึงไฟล์จาก Docker image หรืออ่าน binary ได้
+  ชุดนี้ทำให้ไม่มีซอร์ส .cs / .js วางบนเครื่อง และจำกัดสิทธิ์โฟลเดอร์
+
+===== Control AMR / Control IOT =====
+หยุดของเดิมถ้ายังรัน dotnet run อยู่  (Ctrl+C)
+
+สำรองโฟลเดอร์ซอร์สเก่า แล้วใช้ชุด binary แทน
+  cd /home/agvman/deploy
+  mv control-amr control-amr-src.bak
+  mv control-iot control-iot-src.bak
+  mkdir -p control-amr control-iot
+
+แตก aitech-locked.tar.gz ทับที่ deploy หรือ copy ไฟล์ ControlAmr / ControlIot เข้าไป
+
+  cd /home/agvman/deploy/control-amr
+  cp env.ubuntu.example .env
+  chmod 700 . .
+  chmod 700 ControlAmr
+  chmod 600 .env
+
+  cd /home/agvman/deploy/control-iot
+  cp env.ubuntu.example .env
+  chmod 700 . .
+  chmod 700 ControlIot
+  chmod 600 .env
+
+ติดตั้งให้ขึ้นเองตอนบูต
+  sudo cp /home/agvman/deploy/control-amr/control-amr.service /etc/systemd/system/
+  sudo cp /home/agvman/deploy/control-iot/control-iot.service /etc/systemd/system/
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now control-amr control-iot
+  sudo systemctl status control-amr --no-pager
+  sudo systemctl status control-iot --no-pager
+
+ถ้า .env ชุดเก่าใช้ได้อยู่ ให้ copy จาก bak ไม่ต้องสร้างใหม่
+  cp /home/agvman/deploy/control-amr-src.bak/.env /home/agvman/deploy/control-amr/.env
+  cp /home/agvman/deploy/control-iot-src.bak/.env /home/agvman/deploy/control-iot/.env
+
+ลบซอร์สเก่าเมื่อรัน binary ได้แล้ว
+  rm -rf /home/agvman/deploy/control-amr-src.bak /home/agvman/deploy/control-iot-src.bak
+
+===== เว็บ (Docker) =====
+หลัง image ขึ้นแล้ว ไม่ต้องเก็บซอร์ส frontend/backend บนดิสก์เพื่อรัน
+เก็บไว้แค่
+  docker-compose.yml
+  .env
+  backend/data
+  deploy/Dockerfile.api
+  deploy/Dockerfile.web
+  deploy/nginx.conf
+
+ลบซอร์สที่เหลือ (ทำเมื่อเว็บ 8085 ใช้ได้แล้ว)
+  cd โฟลเดอร์ที่รัน docker-compose
+  sudo docker-compose ps
+  rm -rf frontend backend/src shared scripts node_modules
+
+จำกัดสิทธิ์
+  chmod 700 .
+  chmod 600 .env
+  chmod 700 backend/data
+
+backend ใน image ยังเป็น JavaScript ใน container
+คนที่มี docker ยัง docker exec อ่านได้ — กันได้ด้วยไม่ให้คนอื่นใช้ sudo docker
+
+ลบไฟล์แพ็กบน Desktop
+  rm -f ~/Desktop/aitech-web.tar.gz ~/Desktop/aitech-control.tar.gz ~/Desktop/aitech-locked.tar.gz

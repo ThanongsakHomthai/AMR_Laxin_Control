@@ -20,3 +20,7 @@ export function updateTask(id, payload) {
 export function deleteTask(id) {
   return api(API_PATHS.task(id), { method: "DELETE" });
 }
+
+export function importTasks(tasks) {
+  return api(API_PATHS.tasksImport, { method: "PUT", body: JSON.stringify({ tasks }) });
+}

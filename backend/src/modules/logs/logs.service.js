@@ -1,4 +1,4 @@
-import { getPool } from "../../db/mysql.js";
+import { getPool, tableExists } from "../../db/mysql.js";
 
 const ORDER_TABLE = "con_amr_order_history";
 const BATTERY_TABLE = "amr_battery_log";
@@ -13,17 +13,6 @@ function toIso(value) {
   if (!value) return "";
   const date = value instanceof Date ? value : new Date(value);
   return Number.isNaN(date.getTime()) ? "" : date.toISOString();
-}
-
-async function tableReady(db, name) {
-  const [rows] = await db.query(
-    `SELECT 1 AS ok
-     FROM information_schema.tables
-     WHERE table_schema = DATABASE() AND table_name = ?
-     LIMIT 1`,
-    [name]
-  );
-  return Boolean(rows[0]);
 }
 
 function mapOrderRow(row) {
@@ -54,7 +43,7 @@ function mapBatteryRow(row) {
 
 export async function listOrderLogs(query = {}) {
   const db = await getPool();
-  if (!(await tableReady(db, ORDER_TABLE))) {
+  if (!(await tableExists(db, ORDER_TABLE))) {
     return { windows: [], window: "", items: [], total: 0, limit: 50, offset: 0 };
   }
 
@@ -106,7 +95,7 @@ export async function listOrderLogs(query = {}) {
 
 export async function listBatteryLogs(query = {}) {
   const db = await getPool();
-  if (!(await tableReady(db, BATTERY_TABLE))) {
+  if (!(await tableExists(db, BATTERY_TABLE))) {
     return { items: [], total: 0, limit: 50, offset: 0 };
   }
 

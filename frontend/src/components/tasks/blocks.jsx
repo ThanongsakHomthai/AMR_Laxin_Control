@@ -8,6 +8,7 @@ import {
   RCS_TASK_FIELDS,
   TASK_CHAIN_FIELDS,
   TASK_TEMPLATES,
+  applyMapIdToTypePayload,
   buildTypePayload,
   cloneTemplateForm,
   cycleIoState,
@@ -15,9 +16,10 @@ import {
   isIoChosen,
 } from "@aitech/shared";
 import { getDeviceIo, listDevices } from "@/services/iotService.js";
-import { listMonitorPrograms } from "@/services/monitorService.js";
+import { listMonitorPrograms, listMonitorOperators } from "@/services/monitorService.js";
 import { getMapVertexCodes } from "@/services/mapService.js";
 import { usePrefs } from "@/hooks/usePrefs.js";
+import { useSite } from "@/hooks/useSite.js";
 
 const FIELD_LABEL_KEYS = {
   areaId: "field.area",
@@ -308,6 +310,104 @@ export function CountBlock({ block, onChange }) {
   );
 }
 
+export function WordLampBlock({ block, onChange }) {
+  const { t } = usePrefs();
+  const [operators, setOperators] = useState([]);
+  const [loadError, setLoadError] = useState("");
+  const payload = block.payload || {};
+
+  useEffect(() => {
+    let alive = true;
+    listMonitorOperators("wordlamp")
+      .then((data) => {
+        if (!alive) return;
+        setOperators(Array.isArray(data?.operators) ? data.operators : []);
+      })
+      .catch((err) => {
+        if (!alive) return;
+        setLoadError(err.message);
+        setOperators([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const options = [...operators];
+  if (payload.itemId && !options.some((item) => (item.id || item.item_id) === payload.itemId)) {
+    options.unshift({
+      id: payload.itemId,
+      item_id: payload.itemId,
+      name: payload.name || payload.itemId,
+    });
+  }
+
+  const nameCounts = options.reduce((map, item) => {
+    const name = String(item.name || "").trim();
+    if (!name) return map;
+    map.set(name, (map.get(name) || 0) + 1);
+    return map;
+  }, new Map());
+
+  return (
+    <div className="prog-block kind-wordlamp">
+      <header>
+        <span>Word lamp</span>
+        <RemoveButton id={block.id} />
+      </header>
+      <select
+        value={payload.itemId || ""}
+        draggable={false}
+        onPointerDown={(event) => event.stopPropagation()}
+        onMouseDown={(event) => event.stopPropagation()}
+        onChange={(event) => {
+          const itemId = event.target.value;
+          const row = options.find((item) => (item.id || item.item_id) === itemId);
+          onChange({
+            ...block,
+            payload: {
+              ...payload,
+              itemId,
+              name: row?.name || "",
+            },
+          });
+        }}
+      >
+        <option value="">{options.length ? t("block.wordlampPick") : t("block.wordlampEmpty")}</option>
+        {options.map((item) => {
+          const id = item.id || item.item_id;
+          const name = String(item.name || "").trim() || id;
+          const label = nameCounts.get(name) > 1 ? `${name} (${id})` : name;
+          return (
+            <option key={id} value={id}>
+              {label}
+            </option>
+          );
+        })}
+      </select>
+      <div className="type-details">
+        <label className="type-field">
+          <span>{t("block.wordlampValue")}</span>
+          <input
+            value={payload.value || ""}
+            draggable={false}
+            onPointerDown={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+            onChange={(event) =>
+              onChange({
+                ...block,
+                payload: { ...payload, value: event.target.value },
+              })
+            }
+            placeholder={t("block.wordlampValuePh")}
+          />
+        </label>
+      </div>
+      {loadError ? <p className="io-device-error">{loadError}</p> : null}
+    </div>
+  );
+}
+
 export function PositionBlock({ block, onChange }) {
   return (
     <div className="prog-block kind-position">
@@ -326,10 +426,18 @@ export function PositionBlock({ block, onChange }) {
 
 export function TypeBlock({ block, onChange }) {
   const { t } = usePrefs();
+  const { mapId: settingsMapId, mapReady } = useSite();
   const templateId = block.payload.templateId || "";
   const template = templateId ? TASK_TEMPLATES.find((item) => item.id === templateId) : null;
   const taskChain = block.payload.taskChain || {};
   const tasks = block.payload.tasks || [];
+
+  useEffect(() => {
+    if (!mapReady || !template) return;
+    const nextPayload = applyMapIdToTypePayload(block.payload, settingsMapId);
+    if (nextPayload === block.payload) return;
+    onChange({ ...block, payload: buildTypePayload(template, nextPayload, settingsMapId) });
+  }, [mapReady, settingsMapId, templateId]);
 
   function selectTemplate(id) {
     if (!id) {
@@ -337,7 +445,10 @@ export function TypeBlock({ block, onChange }) {
       return;
     }
     const next = getTaskTemplate(id);
-    onChange({ ...block, payload: buildTypePayload(next, cloneTemplateForm(next)) });
+    onChange({
+      ...block,
+      payload: buildTypePayload(next, cloneTemplateForm(next, settingsMapId), settingsMapId),
+    });
   }
 
   function setChain(key, value) {
@@ -630,6 +741,7 @@ export function BlockView({ block, onChange }) {
   if (block.kind === "set") return <SetBlock block={block} onChange={onChange} />;
   if (block.kind === "wait") return <WaitBlock block={block} onChange={onChange} />;
   if (block.kind === "count") return <CountBlock block={block} onChange={onChange} />;
+  if (block.kind === "wordlamp") return <WordLampBlock block={block} onChange={onChange} />;
   if (block.kind === "position") return <PositionBlock block={block} onChange={onChange} />;
   if (block.kind === "type") return <TypeBlock block={block} onChange={onChange} />;
   return <IoBlock block={block} onChange={onChange} />;

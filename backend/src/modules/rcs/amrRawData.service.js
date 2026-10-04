@@ -1,0 +1,172 @@
+import { getPool } from "../../db/mysql.js";
+import { normalizeAmrStatus, normalizeLoadStatus } from "@aitech/shared";
+
+function asNullableNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+const FAKE_LOCATION_RE =
+  /^(.*)_FAKE(?:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32})$/i;
+
+function asText(value, max = 64) {
+  return String(value ?? "").trim().slice(0, max);
+}
+
+function asPlaceName(value, max = 128) {
+  const raw = asText(value, max);
+  const fake = raw.match(FAKE_LOCATION_RE);
+  return fake?.[1] ? fake[1].slice(0, max) : raw;
+}
+
+export function toAmrApiRow(row) {
+  if (!row) return null;
+  return {
+    id: asText(row.amr_id, 32),
+    name: asText(row.amr_name, 64) || asText(row.amr_id, 32),
+    x: asNullableNumber(row.x),
+    y: asNullableNumber(row.y),
+    theta: asNullableNumber(row.theta) ?? 0,
+    batteryPercentile: asNullableNumber(row.battery_percentile),
+    status: asText(normalizeAmrStatus(row.status), 64),
+    taskChainId: asText(row.task_chain_id, 64),
+    loadStatus: asText(normalizeLoadStatus(row.load_status), 32),
+    positionName: asPlaceName(row.position_name || row.position, 128),
+    position: asPlaceName(row.position_name || row.position, 128),
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
+  };
+}
+
+export async function upsertAmrRawData(amrs = []) {
+  const list = (Array.isArray(amrs) ? amrs : [])
+    .map((item) => {
+      const amrId = asText(item?.id ?? item?.amrId, 32);
+      if (!amrId) return null;
+      return {
+        amrId,
+        amrName: asText(item?.name ?? item?.amrName, 64) || amrId,
+        x: asNullableNumber(item?.x),
+        y: asNullableNumber(item?.y),
+        theta: asNullableNumber(item?.theta),
+        battery: asNullableNumber(item?.batteryPercentile),
+        status: asText(normalizeAmrStatus(item?.status), 64),
+        taskChainId: asText(item?.taskChainId, 64),
+        loadStatus: asText(normalizeLoadStatus(item?.loadStatus), 32),
+        positionName: asPlaceName(
+          item?.positionName ||
+            (typeof item?.position === "string" ? item.position : "") ||
+            (typeof item?.location === "string" ? item.location : "") ||
+            (typeof item?.coordinate?.location === "string" ? item.coordinate.location : ""),
+          128
+        ),
+      };
+    })
+    .filter(Boolean);
+
+  const db = await getPool();
+  if (!list.length) {
+    await db.query(`DELETE FROM amr_raw_data`);
+    return 0;
+  }
+
+  const values = list.map((row) => [
+    row.amrId,
+    row.amrName,
+    row.x,
+    row.y,
+    row.theta,
+    row.battery,
+    row.status,
+    row.taskChainId,
+    row.loadStatus,
+    row.positionName,
+    row.positionName,
+  ]);
+
+  await db.query(
+    `INSERT INTO amr_raw_data
+      (amr_id, amr_name, x, y, theta, battery_percentile, status, task_chain_id, load_status, position_name, position)
+     VALUES ?
+     ON DUPLICATE KEY UPDATE
+      amr_name = VALUES(amr_name),
+      x = VALUES(x),
+      y = VALUES(y),
+      theta = VALUES(theta),
+      battery_percentile = VALUES(battery_percentile),
+      status = VALUES(status),
+      task_chain_id = VALUES(task_chain_id),
+      load_status = VALUES(load_status),
+      position_name = VALUES(position_name),
+      position = VALUES(position),
+      updated_at = CURRENT_TIMESTAMP`,
+    [values]
+  );
+
+  const ids = list.map((row) => row.amrId);
+  const placeholders = ids.map(() => "?").join(", ");
+  await db.query(`DELETE FROM amr_raw_data WHERE amr_id NOT IN (${placeholders})`, ids);
+  return list.length;
+}
+
+export async function getAmrLoadStatus(amrId) {
+  const id = asText(amrId, 32);
+  if (!id) return { amrId: "", loadStatus: "" };
+  const db = await getPool();
+  const [rows] = await db.query(
+    `SELECT amr_id, load_status
+     FROM amr_raw_data
+     WHERE amr_id = ? OR amr_name = ?
+     ORDER BY CASE WHEN amr_id = ? THEN 0 ELSE 1 END
+     LIMIT 1`,
+    [id, id, id]
+  );
+  const row = rows[0];
+  if (!row) return { amrId: id, loadStatus: "" };
+  return {
+    amrId: asText(row.amr_id, 32) || id,
+    loadStatus: asText(normalizeLoadStatus(row.load_status), 32),
+    raw: asText(row.load_status, 32),
+  };
+}
+
+export async function getAmrRawById(amrId) {
+  const id = asText(amrId, 32);
+  if (!id) return null;
+  const db = await getPool();
+  const [rows] = await db.query(
+    `SELECT amr_id, amr_name, x, y, theta, battery_percentile, status, task_chain_id,
+            load_status, position_name, position, updated_at
+     FROM amr_raw_data
+     WHERE amr_id = ?
+     LIMIT 1`,
+    [id]
+  );
+  return rows[0] ? toAmrApiRow(rows[0]) : null;
+}
+
+export async function listAmrRawData() {
+  const db = await getPool();
+  const [rows] = await db.query(
+    `SELECT amr_id, amr_name, x, y, theta, battery_percentile, status, task_chain_id,
+            load_status, position_name, position, updated_at
+     FROM amr_raw_data
+     ORDER BY amr_id ASC`
+  );
+  return {
+    amrs: rows.map(toAmrApiRow).filter(Boolean),
+  };
+}
+
+export async function getAmrRawDataFreshnessMs() {
+  const db = await getPool();
+  const [rows] = await db.query(
+    `SELECT TIMESTAMPDIFF(SECOND, MAX(updated_at), NOW()) AS age_sec, COUNT(*) AS cnt
+     FROM amr_raw_data`
+  );
+  const ageSec = Number(rows[0]?.age_sec);
+  const count = Number(rows[0]?.cnt) || 0;
+  return {
+    count,
+    ageMs: Number.isFinite(ageSec) ? ageSec * 1000 : null,
+  };
+}

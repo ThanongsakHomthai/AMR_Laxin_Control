@@ -1,7 +1,7 @@
 import { usePrefs } from "@/hooks/usePrefs.js";
 
 export function PrefsSwitch({ floating = false }) {
-  const { theme, locale, setTheme, setLocale, t } = usePrefs();
+  const { theme, locale, showHints, setTheme, setLocale, setShowHints, t } = usePrefs();
 
   return (
     <div className={"prefs-dock" + (floating ? " is-floating" : "")}>
@@ -36,6 +36,26 @@ export function PrefsSwitch({ floating = false }) {
         </button>
         <button type="button" className={locale === "en" ? "is-on" : ""} aria-pressed={locale === "en"} onClick={() => setLocale("en")}>
           EN
+        </button>
+      </div>
+      <div className="prefs-switch" role="group" aria-label={t("prefs.hints")}>
+        <button
+          type="button"
+          className={showHints ? "is-on" : ""}
+          aria-pressed={showHints}
+          title={t("prefs.hints")}
+          onClick={() => setShowHints(true)}
+        >
+          {t("prefs.hintsOn")}
+        </button>
+        <button
+          type="button"
+          className={!showHints ? "is-on" : ""}
+          aria-pressed={!showHints}
+          title={t("prefs.hints")}
+          onClick={() => setShowHints(false)}
+        >
+          {t("prefs.hintsOff")}
         </button>
       </div>
     </div>

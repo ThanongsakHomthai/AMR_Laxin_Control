@@ -1,5 +1,11 @@
 import { getRcsConfig } from "../settings/settings.service.js";
 import { logAmrBattery } from "../../db/mysql.js";
+import { normalizeAmrStatus, normalizeLoadStatus, pickAmrStatusField } from "@aitech/shared";
+import {
+  getAmrRawDataFreshnessMs,
+  listAmrRawData,
+  upsertAmrRawData,
+} from "./amrRawData.service.js";
 
 function badRequest(message) {
   const err = new Error(message);
@@ -267,7 +273,16 @@ async function probeRcs() {
   const started = Date.now();
   const host = await rcsHostLabel();
   try {
-    await getOnlineAmr();
+    const fresh = await isAmrRawDataFresh();
+    if (fresh) {
+      return rcsHealthStatus(true, {
+        host,
+        message: host,
+        lastSeenAt: new Date().toISOString(),
+        ageMs: Math.max(0, Date.now() - started),
+      });
+    }
+    await fetchOnlineAmrFromRcs();
     return rcsHealthStatus(true, {
       host,
       message: host,
@@ -317,6 +332,123 @@ function toRadians(value) {
 
 function poseObject(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+}
+
+const FAKE_LOCATION_RE =
+  /^(.*)_FAKE(?:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32})$/i;
+
+function sanitizePlaceName(text) {
+  const raw = String(text ?? "").trim();
+  if (!raw) return "";
+  const fake = raw.match(FAKE_LOCATION_RE);
+  return fake?.[1] ? fake[1] : raw;
+}
+
+function namedPlace(value, depth = 0) {
+  if (value == null || value === "" || depth > 3) return "";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || value === 0) return "";
+    return String(value).trim();
+  }
+  if (typeof value === "boolean") return "";
+  if (typeof value === "string") {
+    const text = sanitizePlaceName(value);
+    if (!text || text === "[object Object]") return "";
+    return text;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const hit = namedPlace(item, depth + 1);
+      if (hit) return hit;
+    }
+    return "";
+  }
+  if (typeof value !== "object") return "";
+  const poseLike =
+    Number.isFinite(Number(value.x ?? value.X)) && Number.isFinite(Number(value.y ?? value.Y));
+  const fields = [
+    value.coordinate,
+    value.pose,
+    value.currentPose,
+    value.amrPose,
+    value.amrPosition,
+    value.positionPo,
+    value.pos,
+    value.location,
+    value.position,
+    value.positionName,
+    value.position_name,
+    value.locationName,
+    value.location_name,
+    value.currentPoint,
+    value.current_point,
+    poseLike ? "" : value.name,
+    poseLike ? "" : value.alias,
+    value.vertexCode,
+    value.vertex_code,
+    value.pointCode,
+    value.point_code,
+    value.pointName,
+    value.point_name,
+    value.station,
+    value.stationName,
+    value.areaName,
+    value.nodeCode,
+    value.nodeName,
+    value.vertexPo?.code,
+    value.vertex?.code,
+    typeof value.code === "string" ? value.code : "",
+  ];
+  for (const field of fields) {
+    const hit = namedPlace(field, depth + 1);
+    if (hit) return hit;
+  }
+  return "";
+}
+
+function firstNamedPlace(...values) {
+  for (const value of values) {
+    const hit = namedPlace(value);
+    if (hit) return hit;
+  }
+  return "";
+}
+
+/** RCS GET /amr/onlineAmr.location → amr_raw_data.position_name */
+function readPositionName(item) {
+  return firstNamedPlace(
+    item?.coordinate?.location,
+    item?.coordinate,
+    item?.pose,
+    item?.currentPose,
+    item?.amrPose,
+    item?.amrPosition,
+    item?.positionPo,
+    item?.location,
+    item?.currentLocation,
+    item?.current_location,
+    item?.locationName,
+    item?.location_name,
+    item?.positionName,
+    item?.position_name,
+    item?.position,
+    item?.currentPoint,
+    item?.current_point,
+    item?.currPoint,
+    item?.curPoint,
+    item?.currentStation,
+    item?.stationName,
+    item?.station,
+    item?.vertexCode,
+    item?.vertex_code,
+    item?.pointCode,
+    item?.point_code,
+    item?.pointName,
+    item?.areaName,
+    item?.nodeCode,
+    item?.nodeName,
+    typeof item?.code === "string" ? item.code : ""
+  ).slice(0, 128);
 }
 
 function readPose(item) {
@@ -369,6 +501,21 @@ export function extractOnlineAmrs(payload) {
     if (seen.has(key)) continue;
     seen.add(key);
     const chain = String(item.taskChainId ?? item.task_chain_id ?? "").trim();
+    const loadStatus = normalizeLoadStatus(
+      item.loadStatus ??
+        item.load_status ??
+        item.loadState ??
+        item.load_state ??
+        item.cargoStatus ??
+        item.cargoState ??
+        item.liftStatus ??
+        item.lift_status ??
+        item.jackStatus ??
+        item.jackState ??
+        item.goodsStatus ??
+        ""
+    );
+    const positionName = readPositionName(item);
     amrs.push({
       id: id || key,
       name: name || key,
@@ -376,8 +523,10 @@ export function extractOnlineAmrs(payload) {
       y: pose?.y,
       theta: pose?.theta ?? 0,
       batteryPercentile: Number.isFinite(battery) ? battery : null,
-      status: String(item.status ?? item.amrStatus ?? item.state ?? item.stateId ?? ""),
+      status: normalizeAmrStatus(pickAmrStatusField(item)),
       taskChainId: !chain || chain === "0" || chain === "null" ? "" : chain,
+      loadStatus,
+      positionName,
     });
   }
   return amrs;
@@ -385,8 +534,13 @@ export function extractOnlineAmrs(payload) {
 
 let onlineAmrInflight = null;
 const ONLINE_AMR_TTL_MS = 400;
+const RAW_DATA_STALE_MS = 5000;
+let amrRawPollerStarted = false;
+let amrRawPollerTimer = null;
+let amrRawPollerInflight = null;
 
-export async function getOnlineAmr() {
+/** Live RCS fetch (used by poller / health). Prefer getOnlineAmr() for app reads. */
+export async function fetchOnlineAmrFromRcs() {
   if (onlineAmrCached && Date.now() - onlineAmrCached.at < ONLINE_AMR_TTL_MS) {
     return onlineAmrCached.data;
   }
@@ -403,6 +557,15 @@ export async function getOnlineAmr() {
   return onlineAmrInflight;
 }
 
+export async function getOnlineAmr() {
+  try {
+    return await listAmrRawData();
+  } catch (err) {
+    console.warn("amr_raw_data read failed, fallback RCS:", err.message);
+    return fetchOnlineAmrFromRcs();
+  }
+}
+
 async function fetchOnlineAmr() {
   const payload = await sendRcs("GET", "amr/onlineAmr", { timeoutMs: 4000 });
   const amrs = extractOnlineAmrs(payload);
@@ -410,5 +573,42 @@ async function fetchOnlineAmr() {
     console.error("battery log:", err.message);
   });
   return { amrs };
+}
+
+export async function pollAndStoreOnlineAmr() {
+  if (amrRawPollerInflight) return amrRawPollerInflight;
+  amrRawPollerInflight = (async () => {
+    const data = await fetchOnlineAmrFromRcs();
+    const count = await upsertAmrRawData(data?.amrs || []);
+    return { count, amrs: data?.amrs || [] };
+  })().finally(() => {
+    amrRawPollerInflight = null;
+  });
+  return amrRawPollerInflight;
+}
+
+export function startAmrRawDataPoller(intervalMs = 1000) {
+  if (amrRawPollerStarted) return;
+  amrRawPollerStarted = true;
+  const tick = () => {
+    pollAndStoreOnlineAmr().catch((err) => {
+      console.warn("amr_raw_data poll:", err.message);
+    });
+  };
+  tick();
+  amrRawPollerTimer = setInterval(tick, Math.max(500, Number(intervalMs) || 1000));
+  if (typeof amrRawPollerTimer.unref === "function") amrRawPollerTimer.unref();
+  console.log(`amr_raw_data poller every ${Math.max(500, Number(intervalMs) || 1000)}ms`);
+}
+
+export async function isAmrRawDataFresh(maxAgeMs = RAW_DATA_STALE_MS) {
+  try {
+    const fresh = await getAmrRawDataFreshnessMs();
+    if (!fresh.count) return false;
+    if (fresh.ageMs == null) return false;
+    return fresh.ageMs <= maxAgeMs;
+  } catch {
+    return false;
+  }
 }
 

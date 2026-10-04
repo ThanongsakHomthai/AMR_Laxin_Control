@@ -18,6 +18,14 @@ export async function create(req, res) {
   res.status(201).json(task);
 }
 
+export async function replaceAll(req, res, next) {
+  try {
+    res.json(await tasksService.replaceAll(req.body?.tasks ?? req.body));
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function update(req, res) {
   const task = await tasksService.update(req.params.id, req.body || {});
   if (!task) {

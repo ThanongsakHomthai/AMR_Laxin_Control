@@ -92,6 +92,7 @@ async function sendRequest(path, options = {}) {
       error.status = response.status;
       if (data.field) error.field = data.field;
       if (Array.isArray(data.offline)) error.offline = data.offline;
+      if (Array.isArray(data.failedWindows)) error.failedWindows = data.failedWindows;
       throw error;
     } catch (err) {
       if (err.status) throw err;

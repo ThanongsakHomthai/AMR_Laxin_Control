@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Navigate } from "react-router-dom";
-import { ROUTES } from "@/constants/config.js";
+import { APP_VERSION, ROUTES } from "@/constants/config.js";
 import { useAuth } from "@/hooks/useAuth.js";
 import { useSite } from "@/hooks/useSite.js";
 import { Logo } from "@/components/Logo/Logo.jsx";
@@ -56,14 +56,14 @@ export function Login() {
         <div className="brand-meta">
           <span>Task Programming</span>
           <span>IoT Gateway</span>
-          <span>v0.2</span>
+          <span>v{APP_VERSION}</span>
         </div>
       </section>
 
       <section className="login-panel">
         <form className="login-card" onSubmit={onSubmit}>
           <h2>{t("login.heading")}</h2>
-          <p className="login-lead">{t("login.lead", { title: siteTitle })}</p>
+          <p className="login-lead ui-hint">{t("login.lead", { title: siteTitle })}</p>
           {error ? <p className="login-error show">{error}</p> : null}
           <div className="field">
             <label htmlFor="username">{t("login.user")}</label>

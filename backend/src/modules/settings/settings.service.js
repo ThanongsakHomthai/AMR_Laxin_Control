@@ -33,7 +33,7 @@ export const SETTING_DEFS = [
     key: "monitor_map_id",
     value: "32",
     label: "Map ID",
-    hint: "รหัสแผนที่ที่ใช้บน Monitor และจุดจอด",
+    hint: "รหัสแผนที่ที่ใช้บน Monitor จุดจอด และช่องแผนที่ของ node Type",
     group_name: "Monitor",
     value_type: "number",
     sort_order: 40,
@@ -59,7 +59,7 @@ export const SETTING_DEFS = [
   {
     key: "cors_origins",
     value: "http://localhost:5173,http://127.0.0.1:5173",
-    hint: "คั่นด้วยจุลภาค — ใส่ * เพื่ออนุญาตทุก origin หรือเพิ่ม http://IP:5173 เมื่อเข้าจากเครื่องอื่น",
+    hint: "คั่นด้วยจุลภาค — ใส่ * เพื่ออนุญาตทุก origin หรือเพิ่ม http://IP:8081 เมื่อเข้าจากเครื่องอื่น",
     label: "CORS origins",
     group_name: "เว็บ",
     value_type: "text",
@@ -96,6 +96,9 @@ export const SETTING_DEFS = [
 
 const DEF_BY_KEY = new Map(SETTING_DEFS.map((item) => [item.key, item]));
 
+const OTHER_ROW_ID = 1;
+const DEFAULT_OTHER = { charger_min: 0, charger_max: 100 };
+
 let settingsCache = null;
 let corsOrigins = ["http://localhost:5173", "http://127.0.0.1:5173"];
 
@@ -117,8 +120,18 @@ export function getCorsOriginsSync() {
   return corsOrigins;
 }
 
+function isLocalDevOrigin(origin) {
+  try {
+    const url = new URL(origin);
+    return url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
 export function corsOriginAllowed(origin) {
   if (!origin) return true;
+  if (isLocalDevOrigin(origin)) return true;
   const allowed = getCorsOriginsSync();
   return allowed.includes("*") || allowed.includes(origin);
 }
@@ -205,7 +218,60 @@ export async function getMonitorMapId() {
 export async function listPublicSettings() {
   const map = await getAppSettingsMap();
   const title = String(map.site_title || "aitech").trim().slice(0, 32) || "aitech";
-  return { site_title: title };
+  return { site_title: title, monitor_map_id: await getMonitorMapId() };
+}
+
+function toChargerNumber(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : fallback;
+}
+
+export async function getSettingOther() {
+  const db = await getPool();
+  await db.query(`INSERT IGNORE INTO amr_setting_other (id, charger_min, charger_max) VALUES (?, ?, ?)`, [
+    OTHER_ROW_ID,
+    DEFAULT_OTHER.charger_min,
+    DEFAULT_OTHER.charger_max,
+  ]);
+  const [rows] = await db.query(
+    `SELECT charger_min, charger_max FROM amr_setting_other WHERE id = ? LIMIT 1`,
+    [OTHER_ROW_ID]
+  );
+  const row = rows?.[0] || {};
+  return {
+    charger_min: toChargerNumber(row.charger_min, DEFAULT_OTHER.charger_min),
+    charger_max: toChargerNumber(row.charger_max, DEFAULT_OTHER.charger_max),
+  };
+}
+
+function sanitizeSettingOther(input = {}) {
+  const charger_min = Number(input.charger_min);
+  const charger_max = Number(input.charger_max);
+  if (!Number.isFinite(charger_min)) throw badRequest("Charger min ต้องเป็นตัวเลข");
+  if (!Number.isFinite(charger_max)) throw badRequest("Charger max ต้องเป็นตัวเลข");
+  if (charger_min < 0 || charger_min > 100) throw badRequest("Charger min ต้องอยู่ระหว่าง 0–100");
+  if (charger_max < 0 || charger_max > 100) throw badRequest("Charger max ต้องอยู่ระหว่าง 0–100");
+  if (charger_min >= charger_max) throw badRequest("Charger min ต้องน้อยกว่า charger max");
+  return {
+    charger_min: Math.round(charger_min * 100) / 100,
+    charger_max: Math.round(charger_max * 100) / 100,
+  };
+}
+
+async function saveSettingOther(input = {}) {
+  const next = sanitizeSettingOther(input);
+  const db = await getPool();
+  await db.query(`INSERT IGNORE INTO amr_setting_other (id, charger_min, charger_max) VALUES (?, ?, ?)`, [
+    OTHER_ROW_ID,
+    DEFAULT_OTHER.charger_min,
+    DEFAULT_OTHER.charger_max,
+  ]);
+  await db.query(`UPDATE amr_setting_other SET charger_min = ?, charger_max = ? WHERE id = ?`, [
+    next.charger_min,
+    next.charger_max,
+    OTHER_ROW_ID,
+  ]);
+  return next;
 }
 
 function sanitizeValue(def, raw) {
@@ -265,13 +331,15 @@ export async function listSettings() {
       value: map[def.key] ?? def.value,
     })),
     locked: [
-      { key: "PORT", label: "พอร์ต API", value: String(env.port), hint: "ไฟล์ .env" },
-      { key: "DB_HOST", label: "Database host", value: env.db.host, hint: "ไฟล์ .env" },
-      { key: "DB_USER", label: "Database user", value: env.db.user, hint: "ไฟล์ .env" },
-      { key: "DB_NAME", label: "Database name", value: env.db.database, hint: "ไฟล์ .env" },
-      { key: "DB_PASSWORD", label: "Database password", value: "••••••", hint: "เก็บเฉพาะในไฟล์ .env ไม่แสดงค่าจริง" },
-      { key: "JWT_SECRET", label: "JWT secret", value: "••••••", hint: "เก็บเฉพาะในไฟล์ .env" },
+      { key: "PORT", label: "พอร์ต API", value: String(env.port)},
+      { key: "DB_HOST", label: "Database host", value: env.db.host},
+      { key: "DB_PORT", label: "Database port", value: String(env.db.port)},
+      { key: "DB_USER", label: "Database user", value: env.db.user},
+      { key: "DB_NAME", label: "Database name", value: env.db.database},
+      { key: "DB_PASSWORD", label: "Database password", value: "••••••"},
+      { key: "JWT_SECRET", label: "JWT secret", value: "••••••"},
     ],
+    other: await getSettingOther(),
   };
 }
 
@@ -288,6 +356,7 @@ export async function saveSettings(input = {}) {
     if (next[def.key] == null) throw badRequest(`ขาดค่า ${def.label}`);
   }
 
+  const previousMapId = await getMonitorMapId();
   const db = await getPool();
   await ensureSettingRows(db);
   for (const def of SETTING_DEFS) {
@@ -298,7 +367,19 @@ export async function saveSettings(input = {}) {
       [next[def.key], def.label, def.hint, def.group_name, def.value_type, def.sort_order, def.key]
     );
   }
+  if (input.other != null) {
+    await saveSettingOther(input.other);
+  }
   invalidateSettingsCache();
   await getAppSettingsMap();
+  const nextMapId = Math.round(Number(next.monitor_map_id) || 0);
+  if (nextMapId > 0 && nextMapId !== previousMapId) {
+    try {
+      const tasksService = await import("../tasks/tasks.service.js");
+      await tasksService.applyMonitorMapId(nextMapId);
+    } catch (err) {
+      console.error("applyMonitorMapId failed:", err.message);
+    }
+  }
   return listSettings();
 }

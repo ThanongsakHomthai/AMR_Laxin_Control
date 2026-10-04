@@ -1,13 +1,18 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import backIcon from "@/assets/icons/back.png";
+import saveIcon from "@/assets/icons/save.png";
 import { getTask, updateTask } from "@/services/taskService.js";
 import { getActiveOrder } from "@/services/agvService.js";
+import { MonitorRunLockOverlay } from "@/components/MonitorRunLockOverlay.jsx";
 import { BlockWorkspace } from "@/components/tasks/BlockWorkspace.jsx";
 import { ROUTES } from "@/constants/config.js";
+import { useMonitorRunning } from "@/hooks/useMonitorRunning.js";
 import { usePrefs } from "@/hooks/usePrefs.js";
 
 export function TaskEditor() {
   const { t } = usePrefs();
+  const monitorRunning = useMonitorRunning();
   const { id } = useParams();
   const navigate = useNavigate();
   const [task, setTask] = useState(null);
@@ -34,7 +39,7 @@ export function TaskEditor() {
   }, [id, t]);
 
   async function save() {
-    if (!task || locked) return;
+    if (!task || locked || monitorRunning) return;
     const next = await updateTask(id, { name: task.name, blocks: task.blocks });
     setTask(next);
     setSaved(true);
@@ -49,7 +54,8 @@ export function TaskEditor() {
             <h1>{t("editor.missing")}</h1>
             <p>{error}</p>
           </div>
-          <button className="btn btn-ghost" type="button" onClick={() => navigate(ROUTES.tasks)}>
+          <button className="btn btn-ghost toolbar-icon-btn" type="button" onClick={() => navigate(ROUTES.tasks)}>
+            <img src={backIcon} alt="" />
             {t("editor.backList")}
           </button>
         </div>
@@ -60,11 +66,17 @@ export function TaskEditor() {
   if (!task) return null;
 
   return (
-    <section className={"page-view" + (locked ? " is-locked-editor" : "")}>
+    <section
+      className={
+        "page-view" +
+        (locked || monitorRunning ? " is-locked-editor" : "") +
+        (monitorRunning ? " page-view--run-locked" : "")
+      }
+    >
       <div className="view-toolbar">
         <div>
           <h1>{t("editor.title")}</h1>
-          <p>{locked ? lockReason : t("editor.hint")}</p>
+          <p className={locked ? undefined : "ui-hint"}>{locked ? lockReason : t("editor.hint")}</p>
         </div>
         <div className="toolbar-actions">
           <input
@@ -73,10 +85,12 @@ export function TaskEditor() {
             disabled={locked}
             onChange={(event) => setTask({ ...task, name: event.target.value })}
           />
-          <button className="btn btn-ghost" type="button" onClick={() => navigate(ROUTES.tasks)}>
+          <button className="btn btn-ghost toolbar-icon-btn" type="button" onClick={() => navigate(ROUTES.tasks)}>
+            <img src={backIcon} alt="" />
             {t("common.back")}
           </button>
-          <button className="btn btn-primary" type="button" onClick={save} disabled={locked}>
+          <button className="btn btn-primary toolbar-icon-btn is-badge" type="button" onClick={save} disabled={locked}>
+            <img src={saveIcon} alt="" />
             {saved ? t("common.saved") : t("common.save")}
           </button>
         </div>
@@ -86,10 +100,11 @@ export function TaskEditor() {
         <BlockWorkspace
           blocks={task.blocks || []}
           onChange={(blocks) => {
-            if (!locked) setTask({ ...task, blocks });
+            if (!locked && !monitorRunning) setTask({ ...task, blocks });
           }}
         />
       </div>
+      {monitorRunning ? <MonitorRunLockOverlay /> : null}
     </section>
   );
 }

@@ -1,7 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { BLOCK_KINDS, OPERATION_CODES, pickTaskChain, TASK_TEMPLATES, buildTypePayload, isIoHolder, sanitizeIoState } from "@aitech/shared";
+import { BLOCK_KINDS, OPERATION_CODES, pickTaskChain, TASK_TEMPLATES, applyMapIdToBlocks, buildTypePayload, isIoHolder, parseMapId, sanitizeIoState } from "@aitech/shared";
 import { deleteAmrDataTask, upsertAmrDataTask } from "../../db/mysql.js";
 import { createJsonStore } from "../../store/jsonStore.js";
 
@@ -50,6 +50,13 @@ function sanitizePayload(kind, payload = {}) {
       programName: String(payload.programName || "").trim().slice(0, 64),
     };
   }
+  if (kind === "wordlamp") {
+    return {
+      itemId: String(payload.itemId || payload.item_id || "").trim().slice(0, 64),
+      name: String(payload.name || "").trim().slice(0, 191),
+      value: String(payload.value ?? "").trim().slice(0, 64),
+    };
+  }
   return {};
 }
 
@@ -59,6 +66,19 @@ function sanitizeIo(block) {
     kind: "io",
     payload: sanitizePayload("io", block?.payload),
   };
+}
+
+function sanitizeWordLamp(block) {
+  return {
+    id: block?.id || randomUUID(),
+    kind: "wordlamp",
+    payload: sanitizePayload("wordlamp", block?.payload || block),
+  };
+}
+
+function sanitizeSetWaitChild(block) {
+  if (block?.kind === "wordlamp") return sanitizeWordLamp(block);
+  return sanitizeIo(block);
 }
 
 function sanitizeStep(block) {
@@ -100,7 +120,7 @@ function sanitizeHolder(block) {
     id: block?.id || randomUUID(),
     kind,
     payload: sanitizePayload(kind, block?.payload),
-    children: nested.map(sanitizeIo).filter(Boolean),
+    children: nested.map(sanitizeSetWaitChild).filter(Boolean),
   };
 }
 
@@ -114,6 +134,7 @@ function sanitizeCountBlock(block) {
 
 function sanitizeChild(block) {
   if (block?.kind === "io") return sanitizeIo(block);
+  if (block?.kind === "wordlamp") return sanitizeWordLamp(block);
   if (block?.kind === "task") return sanitizeTask(block);
   if (block?.kind === "count") return sanitizeCountBlock(block);
   if (isIoHolder(block?.kind)) return sanitizeHolder(block);
@@ -196,6 +217,15 @@ export function getById(id) {
   return { ...task, blocks: sanitizeBlocks(task.blocks) };
 }
 
+async function refreshAutoConditionOrderJson() {
+  try {
+    const auto = await import("../autoCondition/autoCondition.service.js");
+    await auto.resyncOrderRunAuto();
+  } catch (err) {
+    console.error("resync amr_order_run_auto failed:", err.message);
+  }
+}
+
 export async function create(input = {}) {
   const tasks = store.read();
   const now = new Date().toISOString();
@@ -209,7 +239,31 @@ export async function create(input = {}) {
   tasks.push(task);
   store.write(tasks);
   await upsertAmrDataTask(task);
+  await refreshAutoConditionOrderJson();
   return task;
+}
+
+export async function replaceAll(input = []) {
+  const raw = Array.isArray(input) ? input : [];
+  const now = new Date().toISOString();
+  const current = store.read();
+  const next = raw.map((item) => ({
+    id: String(item?.id || randomUUID()),
+    name: String(item?.name || "").trim() || "Order",
+    blocks: sanitizeBlocks(item?.blocks),
+    createdAt: String(item?.createdAt || now),
+    updatedAt: now,
+  }));
+  store.write(next);
+  const keep = new Set(next.map((task) => task.id));
+  for (const old of current) {
+    if (!keep.has(old.id)) await deleteAmrDataTask(old);
+  }
+  for (const task of next) {
+    await upsertAmrDataTask(task);
+  }
+  await refreshAutoConditionOrderJson();
+  return next.map((task) => ({ ...task, blocks: sanitizeBlocks(task.blocks) }));
 }
 
 export async function update(id, input = {}) {
@@ -227,6 +281,7 @@ export async function update(id, input = {}) {
   tasks[index] = next;
   store.write(tasks);
   await upsertAmrDataTask(next);
+  await refreshAutoConditionOrderJson();
   return next;
 }
 
@@ -237,6 +292,7 @@ export async function remove(id) {
   if (next.length === tasks.length) return false;
   store.write(next);
   await deleteAmrDataTask(current);
+  await refreshAutoConditionOrderJson();
   return true;
 }
 
@@ -245,5 +301,27 @@ export async function syncToDatabase() {
   for (const task of tasks) {
     await upsertAmrDataTask(task);
   }
+  await refreshAutoConditionOrderJson();
   return tasks.length;
+}
+
+export async function applyMonitorMapId(mapId) {
+  const id = parseMapId(mapId, 0);
+  if (!id) return 0;
+
+  const tasks = store.read();
+  let changed = 0;
+  const next = tasks.map((task) => {
+    const blocks = applyMapIdToBlocks(task.blocks, id);
+    if (blocks === task.blocks) return task;
+    changed += 1;
+    return { ...task, blocks, updatedAt: new Date().toISOString() };
+  });
+  if (!changed) return 0;
+  store.write(next);
+  for (const task of next) {
+    await upsertAmrDataTask(task);
+  }
+  await refreshAutoConditionOrderJson();
+  return changed;
 }

@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BLOCK_KINDS, canAttach, isIoHolder } from "@aitech/shared";
+
+const SEMI_TOOL_KINDS = BLOCK_KINDS.filter((item) => item.kind !== "io" && item.kind !== "wordlamp");
+const SEMI_IO_KINDS = BLOCK_KINDS.filter((item) => item.kind === "io" || item.kind === "wordlamp");
 import { BlockView } from "./blocks.jsx";
-import { createBlock, insertBefore, taskHasKind, toGroupedJson } from "./blockModel.js";
+import { createBlock, cloneBlockWithNewIds, insertBefore, taskHasKind, toGroupedJson } from "./blockModel.js";
 import { usePrefs } from "@/hooks/usePrefs.js";
+import { CanvasControls } from "@/components/CanvasControls.jsx";
 
 function isFormControl(target) {
   return Boolean(target?.closest?.("input, select, textarea, button, label"));
@@ -119,7 +123,7 @@ function attachChild(blocks, parentKind, parentId, child, beforeId) {
   }
 
   if (isIoHolder(parentKind)) {
-    if (child.kind !== "io") return null;
+    if (!canAttach(parentKind, child.kind)) return null;
     return blocks.map((main) => ({
       ...main,
       children: (main.children || []).map((item) => {
@@ -161,11 +165,148 @@ export function BlockWorkspace({ blocks, onChange }) {
   const [hint, setHint] = useState("");
   const [activeDrop, setActiveDrop] = useState("");
   const [dragging, setDragging] = useState(false);
+  const [selectedId, setSelectedId] = useState("");
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [panning, setPanning] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [ioOpen, setIoOpen] = useState(false);
   const viewportRef = useRef(null);
   const panRef = useRef({ active: false, startX: 0, startY: 0, originX: 0, originY: 0 });
+  const clipboardRef = useRef(null);
+  const blocksRef = useRef(blocks);
+  const selectedIdRef = useRef(selectedId);
+  blocksRef.current = blocks;
+  selectedIdRef.current = selectedId;
+
+  useEffect(() => {
+    function onKey(event) {
+      if (event.target?.closest?.("input, textarea, select")) return;
+      const mod = event.ctrlKey || event.metaKey;
+      const id = selectedIdRef.current;
+      const list = blocksRef.current;
+      if (mod && String(event.key).toLowerCase() === "c") {
+        if (!id) return;
+        event.preventDefault();
+        const found = findAndRemove(structuredClone(list), id);
+        if (found?.removed) clipboardRef.current = found.removed;
+        return;
+      }
+      if (mod && String(event.key).toLowerCase() === "x") {
+        if (!id) return;
+        event.preventDefault();
+        const found = findAndRemove(list, id);
+        if (!found) return;
+        clipboardRef.current = found.removed;
+        onChange(found.blocks);
+        setSelectedId("");
+        return;
+      }
+      if (mod && String(event.key).toLowerCase() === "v") {
+        if (!clipboardRef.current) return;
+        event.preventDefault();
+        const clone = cloneBlockWithNewIds(clipboardRef.current);
+        if (!clone || clone.kind === "main") {
+          setHint(clone?.kind === "main" ? "ไม่รองรับ paste Main" : "วางไม่สำเร็จ");
+          return;
+        }
+        const main = list.find((item) => item.kind === "main");
+        if (!main) {
+          setHint("ต้องมี Main ก่อนวางโหนด");
+          return;
+        }
+        if (clone.kind === "type" || clone.kind === "position") {
+          const tasks = (main.children || []).filter((item) => item.kind === "task");
+          const targetTask =
+            (id && tasks.find((item) => item.id === id)) ||
+            tasks[tasks.length - 1] ||
+            null;
+          if (!targetTask) {
+            setHint("ต้องมี Task ก่อนวาง Type/Position");
+            return;
+          }
+          if (clone.kind === "type" && taskHasKind(targetTask, "type")) {
+            setHint("Task นี้มี Type อยู่แล้ว");
+            return;
+          }
+          const next = list.map((item) => {
+            if (item.id !== main.id) return item;
+            return {
+              ...item,
+              children: (item.children || []).map((child) =>
+                child.id === targetTask.id
+                  ? { ...child, steps: [...(child.steps || []), clone] }
+                  : child
+              ),
+            };
+          });
+          onChange(next);
+          setSelectedId(clone.id);
+          return;
+        }
+        if (clone.kind === "io" || clone.kind === "wordlamp") {
+          const holders = (main.children || []).filter((item) => isIoHolder(item.kind));
+          const targetHolder =
+            (id && holders.find((item) => item.id === id)) ||
+            holders[holders.length - 1] ||
+            null;
+          if (!targetHolder) {
+            setHint("ต้องมี Set หรือ Wait ก่อนวาง IOT IO / Word lamp");
+            return;
+          }
+          const next = list.map((item) => {
+            if (item.id !== main.id) return item;
+            return {
+              ...item,
+              children: (item.children || []).map((child) =>
+                child.id === targetHolder.id
+                  ? { ...child, children: [...(child.children || []), clone] }
+                  : child
+              ),
+            };
+          });
+          onChange(next);
+          setSelectedId(clone.id);
+          return;
+        }
+        if (!canAttach("main", clone.kind)) {
+          setHint("โหนดนี้วางใต้ Main ไม่ได้");
+          return;
+        }
+        const next = list.map((item) =>
+          item.id === main.id
+            ? { ...item, children: [...(item.children || []), clone] }
+            : item
+        );
+        onChange(next);
+        setSelectedId(clone.id);
+        return;
+      }
+      if (event.key !== "Delete" && event.key !== "Backspace") return;
+      if (!id) return;
+      event.preventDefault();
+      const found = findAndRemove(list, id);
+      if (!found) return;
+      onChange(found.blocks);
+      setSelectedId("");
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onChange]);
+
+  function blockClass(id, extra = "") {
+    return (
+      "workspace-block" +
+      (selectedId === id ? " is-selected" : "") +
+      (extra ? ` ${extra}` : "")
+    );
+  }
+
+  function selectBlock(event, id) {
+    if (isFormControl(event.target)) return;
+    event.stopPropagation();
+    setSelectedId(id);
+  }
 
   function resolveDropTarget(event) {
     const zone = event.target.closest("[data-drop-parent]");
@@ -399,22 +540,70 @@ export function BlockWorkspace({ blocks, onChange }) {
       }}
     >
       <aside className="toolbox">
-        <div className="cat-title">Toolbox</div>
-        <div className="toolbox-order">{t("block.toolboxHint")}</div>
-        {BLOCK_KINDS.map((item) => (
-          <div
-            key={item.kind}
-            className={`toolbox-item kind-${item.kind}`}
-            draggable
-            onDragStart={(event) => {
-              event.dataTransfer.setData("text/plain", `kind:${item.kind}`);
-              event.dataTransfer.effectAllowed = "copy";
-            }}
-          >
-            <strong>{item.label}</strong>
-            <span>{t(`block.hint.${item.kind}`)}</span>
+        <button
+          type="button"
+          className={"mon-cat-toggle is-tools" + (toolsOpen ? " is-open" : "")}
+          aria-expanded={toolsOpen}
+          onClick={() => setToolsOpen((open) => !open)}
+        >
+          <span className="mon-cat-label">
+            <span className="mon-cat-mark" aria-hidden="true" />
+            <span className="mon-cat-name">{t("block.toolbox")}</span>
+            <span className="mon-cat-count">{SEMI_TOOL_KINDS.length}</span>
+          </span>
+          <span className="mon-cat-chevron" aria-hidden="true">▾</span>
+        </button>
+        {toolsOpen ? (
+          <div className="mon-cat-body is-tools">
+            <div className="toolbox-order">{t("block.toolboxHint")}</div>
+            {SEMI_TOOL_KINDS.map((item) => (
+              <div
+                key={item.kind}
+                className={`toolbox-item kind-${item.kind}`}
+                draggable
+                onDragStart={(event) => {
+                  event.dataTransfer.setData("text/plain", `kind:${item.kind}`);
+                  event.dataTransfer.effectAllowed = "copy";
+                }}
+              >
+                <strong>{item.label}</strong>
+                <span>{t(`block.hint.${item.kind}`)}</span>
+              </div>
+            ))}
           </div>
-        ))}
+        ) : null}
+        <button
+          type="button"
+          className={"mon-cat-toggle is-drawing" + (ioOpen ? " is-open" : "")}
+          aria-expanded={ioOpen}
+          onClick={() => setIoOpen((open) => !open)}
+        >
+          <span className="mon-cat-label">
+            <span className="mon-cat-mark" aria-hidden="true" />
+            <span className="mon-cat-name">{t("block.ioGroup")}</span>
+            <span className="mon-cat-count">{SEMI_IO_KINDS.length}</span>
+          </span>
+          <span className="mon-cat-chevron" aria-hidden="true">▾</span>
+        </button>
+        {ioOpen ? (
+          <div className="mon-cat-body is-drawing">
+            <div className="toolbox-order">{t("block.ioHint")}</div>
+            {SEMI_IO_KINDS.map((item) => (
+              <div
+                key={item.kind}
+                className={`toolbox-item kind-${item.kind}`}
+                draggable
+                onDragStart={(event) => {
+                  event.dataTransfer.setData("text/plain", `kind:${item.kind}`);
+                  event.dataTransfer.effectAllowed = "copy";
+                }}
+              >
+                <strong>{item.label}</strong>
+                <span>{t(`block.hint.${item.kind}`)}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
       </aside>
 
       <section
@@ -429,17 +618,19 @@ export function BlockWorkspace({ blocks, onChange }) {
         onPointerCancel={onPointerUp}
         onAuxClick={(event) => event.preventDefault()}
       >
-        <div className="canvas-controls">
-          <button className="btn btn-ghost canvas-btn" type="button" onClick={() => zoomBy(-ZOOM_STEP)} title={t("block.zoomOut")}>
-            −
-          </button>
-          <button className="btn btn-ghost canvas-btn zoom-label" type="button" onClick={resetView} title={t("block.zoomReset")}>
-            {Math.round(zoom * 100)}%
-          </button>
-          <button className="btn btn-ghost canvas-btn" type="button" onClick={() => zoomBy(ZOOM_STEP)} title={t("block.zoomIn")}>
-            +
-          </button>
-        </div>
+        <CanvasControls>
+          <div className="canvas-zoom">
+            <button className="btn btn-ghost canvas-btn" type="button" onClick={() => zoomBy(-ZOOM_STEP)} title={t("block.zoomOut")}>
+              −
+            </button>
+            <button className="btn btn-ghost canvas-btn zoom-label" type="button" onClick={resetView} title={t("block.zoomReset")}>
+              {Math.round(zoom * 100)}%
+            </button>
+            <button className="btn btn-ghost canvas-btn" type="button" onClick={() => zoomBy(ZOOM_STEP)} title={t("block.zoomIn")}>
+              +
+            </button>
+          </div>
+        </CanvasControls>
         <div className="canvas-hint">{t("block.canvasHint")}</div>
 
         <div
@@ -461,7 +652,11 @@ export function BlockWorkspace({ blocks, onChange }) {
                 active={dropActive("root", "root")}
               />
             ) : (
-              <div className="workspace-block" data-block={main.id}>
+              <div
+                className={blockClass(main.id)}
+                data-block={main.id}
+                onClick={(event) => selectBlock(event, main.id)}
+              >
                 <div
                   draggable
                   onDragStart={(event) => startMoveDrag(event, main.id)}
@@ -484,8 +679,9 @@ export function BlockWorkspace({ blocks, onChange }) {
                       {child.kind === "task" ? (
                         <div className={"task-group" + (child.payload?.collapsed ? " is-collapsed" : "")} data-block={child.id}>
                           <div
-                            className="workspace-block"
+                            className={blockClass(child.id)}
                             draggable
+                            onClick={(event) => selectBlock(event, child.id)}
                             onDragStart={(event) => startMoveDrag(event, child.id)}
                           >
                             <BlockView block={child} onChange={(next) => updateAt(child.id, next)} />
@@ -503,9 +699,10 @@ export function BlockWorkspace({ blocks, onChange }) {
                                   active={dropActive("task", child.id, step.id)}
                                 />
                                 <div
-                                  className="workspace-block step-block"
+                                  className={blockClass(step.id, "step-block")}
                                   data-block={step.id}
                                   draggable
+                                  onClick={(event) => selectBlock(event, step.id)}
                                   onDragStart={(event) => startMoveDrag(event, step.id)}
                                 >
                                   <BlockView block={step} onChange={(next) => updateAt(step.id, next)} />
@@ -525,8 +722,9 @@ export function BlockWorkspace({ blocks, onChange }) {
                       ) : isIoHolder(child.kind) ? (
                         <div className={"task-group" + (child.payload?.collapsed ? " is-collapsed" : "")} data-block={child.id}>
                           <div
-                            className="workspace-block"
+                            className={blockClass(child.id)}
                             draggable
+                            onClick={(event) => selectBlock(event, child.id)}
                             onDragStart={(event) => startMoveDrag(event, child.id)}
                           >
                             <BlockView block={child} onChange={(next) => updateAt(child.id, next)} />
@@ -534,7 +732,7 @@ export function BlockWorkspace({ blocks, onChange }) {
 
                           {child.payload?.collapsed ? null : (
                           <div className={`nest-panel under-${child.kind}`}>
-                            <div className="nest-title">IOT IO</div>
+                            <div className="nest-title">{t("block.underSetWait")}</div>
                             {(child.children || []).map((io) => (
                               <div key={io.id}>
                                 <DropZone
@@ -544,9 +742,10 @@ export function BlockWorkspace({ blocks, onChange }) {
                                   active={dropActive(child.kind, child.id, io.id)}
                                 />
                                 <div
-                                  className="workspace-block step-block"
+                                  className={blockClass(io.id, "step-block")}
                                   data-block={io.id}
                                   draggable
+                                  onClick={(event) => selectBlock(event, io.id)}
                                   onDragStart={(event) => startMoveDrag(event, io.id)}
                                 >
                                   <BlockView block={io} onChange={(next) => updateAt(io.id, next)} />
@@ -563,9 +762,10 @@ export function BlockWorkspace({ blocks, onChange }) {
                         </div>
                       ) : (
                         <div
-                          className={"workspace-block" + (child.kind === "count" ? "" : " io-under-main")}
+                          className={blockClass(child.id, child.kind === "count" ? "" : "io-under-main")}
                           data-block={child.id}
                           draggable
+                          onClick={(event) => selectBlock(event, child.id)}
                           onDragStart={(event) => startMoveDrag(event, child.id)}
                         >
                           <BlockView block={child} onChange={(next) => updateAt(child.id, next)} />
@@ -589,7 +789,7 @@ export function BlockWorkspace({ blocks, onChange }) {
 
       <aside className="preview-panel">
         <div className="section-title">{t("block.jsonTitle")}</div>
-        <p className="section-help">{t("block.jsonHelp")}</p>
+        <p className="section-help ui-hint">{t("block.jsonHelp")}</p>
         <pre className="code-preview">{JSON.stringify(grouped, null, 2)}</pre>
         <div className="legend">
           <div>
@@ -602,7 +802,7 @@ export function BlockWorkspace({ blocks, onChange }) {
           </div>
           <div>
             <i style={{ background: "#64748b" }} />
-            Type · IO
+            Type · IO · Word lamp
           </div>
         </div>
       </aside>
@@ -613,17 +813,17 @@ export function BlockWorkspace({ blocks, onChange }) {
 function dropRuleMessage(parentKind, childKind) {
   if (parentKind === "root" && childKind !== "main") return "พื้นที่หลักรับได้เฉพาะ Main";
   if (parentKind === "main") {
-    if (childKind === "io") return "IOT IO ต่อได้เฉพาะใต้ Set หรือ Wait";
+    if (childKind === "io" || childKind === "wordlamp") return "IOT IO และ Word lamp ต่อได้เฉพาะใต้ Set หรือ Wait";
     return "Main รับได้เฉพาะ Task, Set, Wait และ Count";
   }
   if (parentKind === "task") {
-    if (childKind === "io") return "IOT IO ต่อได้เฉพาะใต้ Set หรือ Wait";
+    if (childKind === "io" || childKind === "wordlamp") return "IOT IO และ Word lamp ต่อได้เฉพาะใต้ Set หรือ Wait";
     return "Task รับได้เฉพาะ Type (สูงสุด 1)";
   }
   if (isIoHolder(parentKind)) {
-    return `${parentKind === "set" ? "Set" : "Wait"} รับได้เฉพาะ IOT IO`;
+    return `${parentKind === "set" ? "Set" : "Wait"} รับได้เฉพาะ IOT IO และ Word lamp`;
   }
-  if (childKind === "io") return "IOT IO ต่อได้เฉพาะใต้ Set หรือ Wait";
+  if (childKind === "io" || childKind === "wordlamp") return "IOT IO และ Word lamp ต่อได้เฉพาะใต้ Set หรือ Wait";
   if (childKind === "count") return "Count ต่อได้เฉพาะใต้ Main";
   if (isIoHolder(childKind)) return `${childKind === "set" ? "Set" : "Wait"} ต่อได้เฉพาะใต้ Main`;
   return "ตำแหน่งวางไม่ถูกต้องตามกฎการต่อบล็อก";

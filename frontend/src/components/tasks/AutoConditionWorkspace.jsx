@@ -1,8 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { emptyIoState, serializeIoBlock } from "@aitech/shared";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { emptyIoState, isIoChosen, serializeIoBlock } from "@aitech/shared";
 import { countBlocks } from "@/components/tasks/blockModel.js";
+import { IotPager } from "@/components/IotPager.jsx";
+import { usePrefs } from "@/hooks/usePrefs.js";
+import { CanvasControls } from "@/components/CanvasControls.jsx";
 import { newId } from "@/utils/id.js";
+import { clampPage, pageCountForLength } from "@/utils/pager.js";
 import { IoBlock } from "@/components/tasks/blocks.jsx";
+
+const AUTO_LOCKED_PAGE_SIZE = 10;
+const DEFAULT_SURFACE_COUNT = 20;
+const DEFAULT_SURFACE_ROWS = 5;
+const MIN_SURFACE_COUNT = 1;
+const MAX_SURFACE_COUNT = 200;
+const MIN_SURFACE_ROWS = 1;
+const MAX_SURFACE_ROWS = 40;
 
 const MIN_ZOOM = 0.4;
 const MAX_ZOOM = 2.5;
@@ -20,6 +32,18 @@ function isTriggerNode(node) {
   return node?.kind === "trigger";
 }
 
+function isBatteryNode(node) {
+  return node?.kind === "battery";
+}
+
+function isConditionNode(node) {
+  return isTriggerNode(node) || isBatteryNode(node);
+}
+
+function batteryStatus(node) {
+  return node?.status === false ? false : true;
+}
+
 function triggerSummary(node) {
   if (node?.triggerType === "io") return "Trigger · IO";
   if (node?.triggerType === "button") {
@@ -27,6 +51,41 @@ function triggerSummary(node) {
     return name ? `Trigger · ${name}` : "Trigger · Button";
   }
   return "Trigger";
+}
+
+function batterySummary(node) {
+  return `Battery · ${batteryStatus(node)}`;
+}
+
+function isIoTriggerReady(io = {}) {
+  const deviceId = String(io.deviceId || "").trim();
+  if (!deviceId) return false;
+  const inputs = io.inputs || {};
+  return Object.values(inputs).some(isIoChosen);
+}
+
+function isTriggerNodeReady(node) {
+  if (!isTriggerNode(node)) return false;
+  if (node.triggerType === "io") return isIoTriggerReady(node.io || {});
+  if (node.triggerType === "button") return Boolean(String(node.button?.item_id || "").trim());
+  return false;
+}
+
+/** Window is ready when condition (Trigger/Battery) + ≥1 valid task card are wired correctly. */
+function isAutoWindowReady(group, taskMap) {
+  if (!group || !Array.isArray(group.nodes) || !group.nodes.length) return false;
+  const nodes = group.nodes;
+  const first = nodes[0];
+  if (!isConditionNode(first)) return false;
+  if (nodes.slice(1).some((node) => node.kind !== "task")) return false;
+
+  const taskNodes = nodes.filter((node) => node.kind === "task");
+  if (!taskNodes.length) return false;
+  if (!taskNodes.every((node) => taskMap.get(node.taskId))) return false;
+
+  if (isTriggerNode(first)) return isTriggerNodeReady(first);
+  if (isBatteryNode(first)) return true;
+  return false;
 }
 
 function createTriggerNode() {
@@ -39,8 +98,90 @@ function createTriggerNode() {
   };
 }
 
-function createGroup(nodes) {
-  return { id: newId(), nodes };
+function createBatteryNode() {
+  return {
+    id: newId(),
+    kind: "battery",
+    status: true,
+  };
+}
+
+function createGroup(nodes, windowNo) {
+  return { id: newId(), nodes, windowNo };
+}
+
+function clampInt(value, min, max, fallback) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function sortGroups(list) {
+  return [...list].sort((a, b) => (Number(a.windowNo) || 0) - (Number(b.windowNo) || 0));
+}
+
+function assignWindowNos(list) {
+  const used = new Set();
+  return sortGroups(
+    (list || []).map((group, index) => {
+      let windowNo = Number(group.windowNo);
+      if (!Number.isFinite(windowNo) || windowNo < 1 || used.has(windowNo)) {
+        windowNo = index + 1;
+        while (used.has(windowNo)) windowNo += 1;
+      }
+      used.add(windowNo);
+      return { ...group, windowNo };
+    })
+  );
+}
+
+function resequenceSurfaces(list) {
+  const next = (list || []).map((item) => ({ ...item }));
+  let cursor = 1;
+  for (const surface of next) {
+    if (!surface.start || surface.start < cursor) surface.start = cursor;
+    cursor = surface.start + surface.count;
+  }
+  return next;
+}
+
+function coverSurfaces(list, groups) {
+  const surfaces = resequenceSurfaces(list);
+  const maxWindow = (groups || []).reduce((max, group) => Math.max(max, Number(group.windowNo) || 0), 0);
+  if (!surfaces.length) {
+    const total = Math.max(DEFAULT_SURFACE_COUNT, maxWindow || DEFAULT_SURFACE_COUNT);
+    const created = [];
+    let start = 1;
+    let index = 1;
+    while (start <= total) {
+      created.push({
+        id: `canvas-${index}`,
+        name: `Canvas ${index}`,
+        start,
+        count: DEFAULT_SURFACE_COUNT,
+        rows: DEFAULT_SURFACE_ROWS,
+      });
+      start += DEFAULT_SURFACE_COUNT;
+      index += 1;
+    }
+    return created;
+  }
+  const last = surfaces[surfaces.length - 1];
+  const lastEnd = last.start + last.count - 1;
+  if (maxWindow > lastEnd) last.count += maxWindow - lastEnd;
+  return surfaces;
+}
+
+function normalizeSurfaces(list, groups) {
+  const raw = Array.isArray(list) ? list : [];
+  const surfaces = raw.map((item, index) => ({
+    id: String(item?.id || newId()),
+    name: String(item?.name || `Canvas ${index + 1}`).trim() || `Canvas ${index + 1}`,
+    start: clampInt(item?.start, 1, 9999, 0),
+    count: clampInt(item?.count, MIN_SURFACE_COUNT, MAX_SURFACE_COUNT, DEFAULT_SURFACE_COUNT),
+    rows: clampInt(item?.rows, MIN_SURFACE_ROWS, MAX_SURFACE_ROWS, DEFAULT_SURFACE_ROWS),
+  }));
+  return coverSurfaces(surfaces, groups);
 }
 
 function cloneGroups(groups) {
@@ -78,33 +219,36 @@ function insertIntoGroup(group, node, beforeId) {
 function canPlace(group, node, beforeId) {
   const beforeIndex = beforeId ? group.nodes.findIndex((item) => item.id === beforeId) : group.nodes.length;
   const insertAt = beforeIndex < 0 ? group.nodes.length : beforeIndex;
-  const hasTrigger = group.nodes.some(isTriggerNode);
+  const hasCondition = group.nodes.some(isConditionNode);
 
-  if (isTriggerNode(node)) {
-    return !hasTrigger && insertAt === 0;
+  if (isConditionNode(node)) {
+    return !hasCondition && insertAt === 0;
   }
-  return !(hasTrigger && insertAt === 0);
+  return !(hasCondition && insertAt === 0);
 }
 
 function DropZone({
   groupId = "",
   beforeId = "",
   newGroup = false,
+  windowNo = 0,
   accept = "both",
   dragKind = "",
   active,
   variant = "insert",
   label,
   className = "",
+  edge = false,
 }) {
   const closed = Boolean(dragKind) && accept !== "both" && accept !== dragKind;
-  const key = `${newGroup ? "new" : "g"}:${groupId}:${beforeId || "end"}`;
+  const key = `${newGroup ? "new" : "g"}:${windowNo || groupId}:${beforeId || "end"}`;
   return (
     <div
       className={
         "drop-zone" +
         (active ? " active" : "") +
         (closed ? " is-closed" : "") +
+        (edge ? " is-edge" : "") +
         (variant === "insert" ? " drop-slot" : " drop-empty") +
         (className ? ` ${className}` : "")
       }
@@ -112,6 +256,7 @@ function DropZone({
       data-drop-group={groupId}
       data-drop-before={beforeId || ""}
       data-drop-new-group={newGroup ? "1" : ""}
+      data-drop-window={windowNo || ""}
       data-drop-accept={accept}
     >
       {variant === "insert" ? (
@@ -142,6 +287,13 @@ function serializePreviewNode(node, taskMap, index) {
       };
     }
     return entry;
+  }
+  if (isBatteryNode(node)) {
+    return {
+      seq: index + 1,
+      kind: "battery",
+      status: batteryStatus(node),
+    };
   }
   const task = taskMap.get(node.taskId);
   return {
@@ -255,22 +407,77 @@ function TriggerCanvasCard({ node, buttons = [], onPatch, onMoveDrag, locked = f
   );
 }
 
-export function AutoConditionWorkspace({ tasks, groups, buttons = [], onChange, locked = false }) {
+function BatteryCanvasCard({ node, onPatch, onMoveDrag, locked = false }) {
+  const status = batteryStatus(node);
+
+  return (
+    <article className="auto-canvas-card auto-trigger-card auto-battery-card">
+      <div
+        className="auto-canvas-top"
+        draggable={!locked}
+        onDragStart={(event) => {
+          if (locked || event.target.closest("button, select, input")) {
+            event.preventDefault();
+            return;
+          }
+          onMoveDrag?.(event);
+          event.dataTransfer.setData("text/plain", `move:${node.id}`);
+          event.dataTransfer.effectAllowed = "move";
+        }}
+      >
+        <h3>Battery</h3>
+        {locked ? null : (
+          <button className="block-remove" type="button" data-remove={node.id} aria-label="ลบ">
+            ×
+          </button>
+        )}
+      </div>
+      <label className="auto-button-field">
+        <span>สถานะ</span>
+        <select
+          disabled={locked}
+          value={status ? "true" : "false"}
+          onChange={(event) => onPatch({ status: event.target.value === "true" })}
+        >
+          <option value="true">true</option>
+          <option value="false">false</option>
+        </select>
+      </label>
+    </article>
+  );
+}
+
+export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons = [], onChange, locked = false }) {
+  const { t } = usePrefs();
+  const [lockedPage, setLockedPage] = useState(1);
   const [activeDrop, setActiveDrop] = useState("");
   const [dragging, setDragging] = useState(false);
   const [dragKind, setDragKind] = useState("");
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [panning, setPanning] = useState(false);
+  const [triggerOpen, setTriggerOpen] = useState(false);
+  const [taskCardsOpen, setTaskCardsOpen] = useState(false);
+  const [editingSurfaceId, setEditingSurfaceId] = useState("");
+  const [surfaceDraft, setSurfaceDraft] = useState(null);
   const viewportRef = useRef(null);
   const panRef = useRef({ active: false, startX: 0, startY: 0, originX: 0, originY: 0 });
   const viewRef = useRef({ zoom: 1, pan: { x: 0, y: 0 } });
   viewRef.current = { zoom, pan };
 
   const taskMap = new Map(tasks.map((task) => [task.id, task]));
+  const numberedGroups = assignWindowNos(groups);
+  const boardSurfaces = normalizeSurfaces(surfaces, numberedGroups);
+  const groupByWindow = new Map(numberedGroups.map((group) => [group.windowNo, group]));
+
+  function emit(nextGroups, nextSurfaces = boardSurfaces) {
+    const groupsOut = assignWindowNos(nextGroups);
+    onChange({ groups: groupsOut, surfaces: coverSurfaces(nextSurfaces, groupsOut) });
+  }
 
   function parsePayload(data) {
     if (data === "trigger-node") return { mode: "create-trigger" };
+    if (data === "battery-node") return { mode: "create-battery" };
     if (data.startsWith("task-node:")) return { mode: "create", taskId: data.slice(10) };
     if (data.startsWith("move:")) return { mode: "move", id: data.slice(5) };
     return null;
@@ -291,13 +498,16 @@ export function AutoConditionWorkspace({ tasks, groups, buttons = [], onChange, 
     const groupId = zone.dataset.dropGroup || "";
     const beforeId = zone.dataset.dropBefore || "";
     const accept = zone.dataset.dropAccept || "both";
+    const slotWindow = Number(zone.dataset.dropWindow);
 
     if (payload.mode === "move" && beforeId === payload.id && !newGroup) return;
 
-    let next = cloneGroups(groups);
+    let next = cloneGroups(numberedGroups);
     let child = null;
     if (payload.mode === "create-trigger") {
       child = createTriggerNode();
+    } else if (payload.mode === "create-battery") {
+      child = createBatteryNode();
     } else if (payload.mode === "create") {
       const task = taskMap.get(payload.taskId);
       if (!task) return;
@@ -309,51 +519,134 @@ export function AutoConditionWorkspace({ tasks, groups, buttons = [], onChange, 
       if (!child) return;
     }
 
-    const kind = isTriggerNode(child) ? "trigger" : "task";
+    const kind = isConditionNode(child) ? "trigger" : "task";
     if (accept !== "both" && accept !== kind) return;
 
     if (newGroup || !groupId) {
-      const group = createGroup([child]);
-      if (!groupId) {
-        next.push(group);
-      } else {
-        const index = next.findIndex((item) => item.id === groupId);
-        if (index < 0) next.push(group);
-        else next.splice(index, 0, group);
+      const windowNo =
+        Number.isFinite(slotWindow) && slotWindow > 0
+          ? slotWindow
+          : (numberedGroups.reduce((max, item) => Math.max(max, item.windowNo || 0), 0) || 0) + 1;
+      const existing = next.find((item) => item.windowNo === windowNo);
+      if (existing) {
+        if (!canPlace(existing, child, "")) return;
+        next = next.map((item) => (item.id === existing.id ? insertIntoGroup(item, child, "") : item));
+        emit(next);
+        return;
       }
-      onChange(next);
+      next.push(createGroup([child], windowNo));
+      emit(next);
       return;
     }
 
     const index = next.findIndex((item) => item.id === groupId);
     if (index < 0) {
-      next.push(createGroup([child]));
-      onChange(next);
+      next.push(createGroup([child], Number.isFinite(slotWindow) && slotWindow > 0 ? slotWindow : undefined));
+      emit(next);
       return;
     }
 
     const group = next[index];
     if (!canPlace(group, child, beforeId)) return;
     next[index] = insertIntoGroup(group, child, beforeId);
-    onChange(next);
+    emit(next);
   }
 
   function patchNode(id, patch) {
     if (locked) return;
-    onChange(
-      groups.map((group) => ({
+    emit(
+      numberedGroups.map((group) => ({
         ...group,
         nodes: group.nodes.map((item) => (item.id === id ? { ...item, ...patch } : item)),
       }))
     );
   }
 
+  function patchGroup(groupId, patch) {
+    emit(numberedGroups.map((group) => (group.id === groupId ? { ...group, ...patch } : group)));
+  }
+
+  function patchSurface(surfaceId, patch) {
+    emit(
+      numberedGroups,
+      boardSurfaces.map((item) => (item.id === surfaceId ? { ...item, ...patch } : item))
+    );
+  }
+
+  function beginEditSurface(surface) {
+    setEditingSurfaceId(surface.id);
+    setSurfaceDraft({
+      name: surface.name,
+      start: surface.start,
+      count: surface.count,
+      rows: surface.rows,
+    });
+  }
+
+  function cancelEditSurface() {
+    setEditingSurfaceId("");
+    setSurfaceDraft(null);
+  }
+
+  function saveEditSurface(surface) {
+    if (!surfaceDraft) {
+      cancelEditSurface();
+      return;
+    }
+    patchSurface(surface.id, {
+      name: String(surfaceDraft.name || "").trim() || surface.name,
+      start: clampInt(surfaceDraft.start, 1, 9999, surface.start),
+      count: clampInt(surfaceDraft.count, MIN_SURFACE_COUNT, MAX_SURFACE_COUNT, surface.count),
+      rows: clampInt(surfaceDraft.rows, MIN_SURFACE_ROWS, MAX_SURFACE_ROWS, surface.rows),
+    });
+    cancelEditSurface();
+  }
+
+  function addSurface() {
+    const last = boardSurfaces[boardSurfaces.length - 1];
+    const start = last ? last.start + last.count : 1;
+    emit(numberedGroups, [
+      ...boardSurfaces,
+      {
+        id: newId(),
+        name: `Canvas ${boardSurfaces.length + 1}`,
+        start,
+        count: DEFAULT_SURFACE_COUNT,
+        rows: last?.rows || DEFAULT_SURFACE_ROWS,
+      },
+    ]);
+  }
+
+  function removeSurface(surfaceId) {
+    if (boardSurfaces.length < 2) return;
+    const index = boardSurfaces.findIndex((item) => item.id === surfaceId);
+    if (index < 0) return;
+    const next = boardSurfaces.filter((item) => item.id !== surfaceId);
+    if (index === 0) {
+      next[0] = {
+        ...next[0],
+        start: boardSurfaces[0].start,
+        count: boardSurfaces[0].count + next[0].count,
+      };
+    } else {
+      const prev = next[index - 1];
+      const removed = boardSurfaces[index];
+      next[index - 1] = { ...prev, count: removed.start + removed.count - prev.start };
+    }
+    if (editingSurfaceId === surfaceId) cancelEditSurface();
+    emit(numberedGroups, next);
+  }
+
+  const hiddenButtons = (Array.isArray(buttons) ? buttons : []).filter(
+    (item) => String(item.mode || item.ui_json?.mode || "").trim() === "hidden"
+  );
+
   function startMoveDrag(event, node) {
     if (locked || isFormControl(event.target)) {
       event.preventDefault();
       return;
     }
-    setDragKind(isTriggerNode(node) ? "trigger" : "task");
+    setDragKind(isConditionNode(node) ? "trigger" : "task");
     event.dataTransfer.setData("text/plain", `move:${node.id}`);
     event.dataTransfer.effectAllowed = "move";
   }
@@ -374,10 +667,12 @@ export function AutoConditionWorkspace({ tasks, groups, buttons = [], onChange, 
     setZoom(nextZoom);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (locked) return undefined;
     const viewport = viewportRef.current;
     if (!viewport) return undefined;
     function onWheel(event) {
+      if (event.target.closest(".auto-task-scroll")) return;
       event.preventDefault();
       const { zoom: currentZoom } = viewRef.current;
       const next = clampZoom(currentZoom + (event.deltaY > 0 ? -ZOOM_STEP : ZOOM_STEP));
@@ -386,14 +681,28 @@ export function AutoConditionWorkspace({ tasks, groups, buttons = [], onChange, 
     }
     viewport.addEventListener("wheel", onWheel, { passive: false });
     return () => viewport.removeEventListener("wheel", onWheel);
-  }, [zoomAtPoint]);
+  }, [locked, zoomAtPoint]);
+
+  const lockedWindowCount = Math.max(
+    10,
+    boardSurfaces.reduce((max, surface) => Math.max(max, surface.start + surface.count - 1), 0),
+    ...numberedGroups.map((group) => Number(group.windowNo) || 0)
+  );
+  const lockedPageCount = pageCountForLength(lockedWindowCount, AUTO_LOCKED_PAGE_SIZE);
+
+  useEffect(() => {
+    setLockedPage((page) => Math.min(page, lockedPageCount));
+  }, [lockedPageCount]);
 
   function onPointerDown(event) {
+    if (event.target.closest(".canvas-controls, button, input, select, textarea, label")) return;
     const onEmpty =
       event.target === event.currentTarget ||
       event.target.classList?.contains("canvas-surface") ||
+      event.target.classList?.contains("canvas-board") ||
       event.target.classList?.contains("canvas-world") ||
-      event.target.classList?.contains("auto-groups");
+      event.target.classList?.contains("auto-groups") ||
+      event.target.classList?.contains("auto-canvas-surface");
     const middle = event.button === 1;
     const altPan = event.button === 0 && event.altKey;
     if (!middle && !altPan && !onEmpty) return;
@@ -430,13 +739,16 @@ export function AutoConditionWorkspace({ tasks, groups, buttons = [], onChange, 
   }
 
   function zoomBy(step) {
+    const { zoom: currentZoom } = viewRef.current;
+    const next = clampZoom(currentZoom + step);
+    if (next === currentZoom) return;
     const viewport = viewportRef.current;
     if (!viewport) {
-      setZoom((z) => clampZoom(z + step));
+      setZoom(next);
       return;
     }
     const rect = viewport.getBoundingClientRect();
-    zoomAtPoint(clampZoom(zoom + step), rect.left + rect.width / 2, rect.top + rect.height / 2);
+    zoomAtPoint(next, rect.left + rect.width / 2, rect.top + rect.height / 2);
   }
 
   function onDragOver(event) {
@@ -451,32 +763,125 @@ export function AutoConditionWorkspace({ tasks, groups, buttons = [], onChange, 
   }
 
   const preview = {
-    groups: groups.map((group, groupIndex) => ({
-      window: `window${groupIndex + 1}`,
+    groups: numberedGroups.map((group) => ({
+      window: `window${group.windowNo}`,
       nodes: group.nodes.map((node, index) => serializePreviewNode(node, taskMap, index)),
     })),
   };
 
   if (locked) {
+    const safeLockedPage = clampPage(lockedPage, lockedPageCount);
+    const pageStart = (safeLockedPage - 1) * AUTO_LOCKED_PAGE_SIZE;
     return (
       <div className="blocks-layout is-locked-auto auto-locked-layout">
         <div className="auto-locked-view">
           <div className="auto-locked-groups">
-            {Array.from({ length: Math.max(10, groups.length) }, (_, index) => {
-              const group = groups[index];
+            {Array.from({ length: AUTO_LOCKED_PAGE_SIZE }, (_, slot) => {
+              const index = pageStart + slot;
+              if (index >= lockedWindowCount) return null;
+              const group = groupByWindow.get(index + 1);
+              const windowReady = group ? isAutoWindowReady(group, taskMap) : false;
               return (
                 <article key={group?.id || `empty-${index}`} className={"auto-locked-window" + (group ? "" : " is-empty")}>
                   <h3>window{index + 1}</h3>
                   {group ? (
-                    <ul>
-                      {group.nodes.map((node) => (
-                        <li key={node.id}>
-                          {isTriggerNode(node)
-                            ? triggerSummary(node)
-                            : taskMap.get(node.taskId)?.name || "Task ถูกลบแล้ว"}
-                        </li>
-                      ))}
-                    </ul>
+                    <>
+                      <ul className="auto-locked-window-list">
+                        {group.nodes.map((node) => (
+                          <li key={node.id}>
+                            {isTriggerNode(node)
+                              ? triggerSummary(node)
+                              : isBatteryNode(node)
+                                ? batterySummary(node)
+                                : taskMap.get(node.taskId)?.name || "Task ถูกลบแล้ว"}
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="auto-locked-mode">
+                        <button
+                          type="button"
+                          className={"auto-check-btn auto-check-btn-row" + (group.maMode ? " is-checked" : "")}
+                          onClick={() => patchGroup(group.id, { maMode: !group.maMode })}
+                        >
+                          <span className="auto-check-box" aria-hidden="true">
+                            {group.maMode ? "✓" : ""}
+                          </span>
+                          <span className="auto-check-text">โหมด M/A</span>
+                        </button>
+                      </div>
+                      {group.maMode ? (
+                        <>
+                          <div className="auto-locked-mode">
+                            <span className="auto-locked-mode-label">Hidden button</span>
+                            {hiddenButtons.length ? (
+                              <select
+                                value={group.hiddenButtonId || ""}
+                                onChange={(event) =>
+                                  patchGroup(group.id, { hiddenButtonId: event.target.value })
+                                }
+                              >
+                                <option value="">เลือก hidden button</option>
+                                {hiddenButtons.map((btn) => (
+                                  <option key={btn.item_id} value={btn.item_id}>
+                                    {btn.name || btn.item_id}
+                                  </option>
+                                ))}
+                                {group.hiddenButtonId &&
+                                !hiddenButtons.some((btn) => String(btn.item_id) === String(group.hiddenButtonId)) ? (
+                                  <option value={group.hiddenButtonId}>{group.hiddenButtonId}</option>
+                                ) : null}
+                              </select>
+                            ) : (
+                              <p className="auto-locked-mode-hint">ยังไม่มี button hidden ใน Monitor</p>
+                            )}
+                          </div>
+                          {group.hiddenButtonId ? (
+                            <div className="auto-locked-mode">
+                              <span className="auto-locked-mode-label">เลือก Auto / Manual</span>
+                              <div className="auto-mode-toggle" role="group" aria-label="Manual or Auto">
+                                <button
+                                  type="button"
+                                  className={
+                                    "auto-check-btn" +
+                                    ((group.runMode || "auto") !== "manual" ? " is-checked" : "")
+                                  }
+                                  onClick={() => patchGroup(group.id, { runMode: "auto" })}
+                                >
+                                  <span className="auto-check-mark" aria-hidden="true">
+                                    {(group.runMode || "auto") !== "manual" ? "✓" : ""}
+                                  </span>
+                                  Auto
+                                </button>
+                                <button
+                                  type="button"
+                                  className={
+                                    "auto-check-btn" +
+                                    (group.runMode === "manual" ? " is-checked" : "")
+                                  }
+                                  onClick={() => patchGroup(group.id, { runMode: "manual" })}
+                                >
+                                  <span className="auto-check-mark" aria-hidden="true">
+                                    {group.runMode === "manual" ? "✓" : ""}
+                                  </span>
+                                  Manual
+                                </button>
+                              </div>
+                            </div>
+                          ) : null}
+                        </>
+                      ) : null}
+                      <div
+                        className="auto-locked-window-status"
+                        aria-label={windowReady ? t("auto.windowReady") : t("auto.windowIncomplete")}
+                      >
+                        <span
+                          className={"auto-locked-window-icon" + (windowReady ? " is-ok" : " is-bad")}
+                          aria-hidden="true"
+                        >
+                          {windowReady ? "✓" : "✗"}
+                        </span>
+                      </div>
+                    </>
                   ) : (
                     <p className="section-help">ว่าง</p>
                   )}
@@ -484,6 +889,12 @@ export function AutoConditionWorkspace({ tasks, groups, buttons = [], onChange, 
               );
             })}
           </div>
+          <IotPager
+            page={safeLockedPage}
+            pageCount={lockedPageCount}
+            onPageChange={setLockedPage}
+            ariaLabel={t("auto.pager")}
+          />
         </div>
       </div>
     );
@@ -491,7 +902,9 @@ export function AutoConditionWorkspace({ tasks, groups, buttons = [], onChange, 
 
   return (
     <div
-      className={"blocks-layout" + (dragging ? " is-dragging" : "")}
+      className={
+        "blocks-layout auto-condition-layout" + (dragging ? " is-dragging" : "")
+      }
       onDragStart={() => {
         if (!locked) setDragging(true);
       }}
@@ -502,43 +915,88 @@ export function AutoConditionWorkspace({ tasks, groups, buttons = [], onChange, 
       }}
     >
       <aside className="toolbox">
-        <div className="cat-title">Trigger</div>
-        <div className="toolbox-order">ต่อได้ลำดับแรกของแต่ละแผง · แผงละ 1 โหนด</div>
-        <div
-          className="toolbox-item kind-io"
-          draggable
-          title="ลากไปวางเป็นลำดับแรก"
-          onDragStart={(event) => {
-            setDragKind("trigger");
-            event.dataTransfer.setData("text/plain", "trigger-node");
-            event.dataTransfer.effectAllowed = "copy";
-          }}
+        <button
+          type="button"
+          className={"mon-cat-toggle is-tools" + (triggerOpen ? " is-open" : "")}
+          aria-expanded={triggerOpen}
+          onClick={() => setTriggerOpen((open) => !open)}
         >
-          <strong>Trigger</strong>
-          <span>IO trigger หรือ Button trigger</span>
-        </div>
-        <div className="cat-title">Task cards</div>
-        <div className="toolbox-order">ลากการ์ดจาก Semi auto ไปวางบน canvas</div>
-        {tasks.length === 0 ? (
-          <p className="section-help">ยังไม่มี Task card — สร้างที่แถบ Semi auto ก่อน</p>
-        ) : (
-          tasks.map((task) => (
-            <article
-              key={task.id}
-              className="auto-tool-card"
+          <span className="mon-cat-label">
+            <span className="mon-cat-mark" aria-hidden="true" />
+            <span className="mon-cat-name">{t("auto.trigger")}</span>
+            <span className="mon-cat-count">2</span>
+          </span>
+          <span className="mon-cat-chevron" aria-hidden="true">▾</span>
+        </button>
+        {triggerOpen ? (
+          <div className="mon-cat-body is-tools">
+            <div className="toolbox-order">{t("auto.triggerHint")}</div>
+            <div
+              className="toolbox-item kind-io"
               draggable
-              title="ลากไปวางบน canvas"
+              title="ลากไปวางเป็นลำดับแรก"
               onDragStart={(event) => {
-                setDragKind("task");
-                event.dataTransfer.setData("text/plain", `task-node:${task.id}`);
+                setDragKind("trigger");
+                event.dataTransfer.setData("text/plain", "trigger-node");
                 event.dataTransfer.effectAllowed = "copy";
               }}
             >
-              <h3>{task.name}</h3>
-              <div className="meta">{countBlocks(task.blocks)} บล็อก</div>
-            </article>
-          ))
-        )}
+              <strong>Trigger</strong>
+              <span>IO trigger หรือ Button trigger</span>
+            </div>
+            <div
+              className="toolbox-item kind-wait"
+              draggable
+              title="ลากไปวางเป็นลำดับแรก"
+              onDragStart={(event) => {
+                setDragKind("trigger");
+                event.dataTransfer.setData("text/plain", "battery-node");
+                event.dataTransfer.effectAllowed = "copy";
+              }}
+            >
+              <strong>Battery</strong>
+              <span>เลือกสถานะ true / false</span>
+            </div>
+          </div>
+        ) : null}
+        <button
+          type="button"
+          className={"mon-cat-toggle is-drawing" + (taskCardsOpen ? " is-open" : "")}
+          aria-expanded={taskCardsOpen}
+          onClick={() => setTaskCardsOpen((open) => !open)}
+        >
+          <span className="mon-cat-label">
+            <span className="mon-cat-mark" aria-hidden="true" />
+            <span className="mon-cat-name">{t("auto.taskCards")}</span>
+            <span className="mon-cat-count">{tasks.length}</span>
+          </span>
+          <span className="mon-cat-chevron" aria-hidden="true">▾</span>
+        </button>
+        {taskCardsOpen ? (
+          <div className="mon-cat-body is-drawing">
+            <div className="toolbox-order">{t("auto.taskCardsHint")}</div>
+            {tasks.length === 0 ? (
+              <p className="section-help">ยังไม่มี Task card — สร้างที่แถบ Semi auto ก่อน</p>
+            ) : (
+              tasks.map((task) => (
+                <article
+                  key={task.id}
+                  className="auto-tool-card"
+                  draggable
+                  title="ลากไปวางบน canvas"
+                  onDragStart={(event) => {
+                    setDragKind("task");
+                    event.dataTransfer.setData("text/plain", `task-node:${task.id}`);
+                    event.dataTransfer.effectAllowed = "copy";
+                  }}
+                >
+                  <h3>{task.name}</h3>
+                  <div className="meta">{countBlocks(task.blocks)} บล็อก</div>
+                </article>
+              ))
+            )}
+          </div>
+        ) : null}
       </aside>
 
       <section
@@ -550,8 +1008,8 @@ export function AutoConditionWorkspace({ tasks, groups, buttons = [], onChange, 
           if (locked) return;
           const id = event.target.closest("[data-remove]")?.dataset.remove;
           if (!id) return;
-          onChange(
-            groups
+          emit(
+            numberedGroups
               .map((group) => ({ ...group, nodes: group.nodes.filter((item) => item.id !== id) }))
               .filter((group) => group.nodes.length)
           );
@@ -562,27 +1020,64 @@ export function AutoConditionWorkspace({ tasks, groups, buttons = [], onChange, 
         onPointerCancel={onPointerUp}
         onAuxClick={(event) => event.preventDefault()}
       >
-        <div className="canvas-controls">
-          <button className="btn btn-ghost canvas-btn" type="button" onClick={() => zoomBy(-ZOOM_STEP)}>
-            −
-          </button>
-          <button
-            className="btn btn-ghost canvas-btn zoom-label"
-            type="button"
-            onClick={() => {
-              setZoom(1);
-              setPan({ x: 0, y: 0 });
-            }}
-          >
-            {Math.round(zoom * 100)}%
-          </button>
-          <button className="btn btn-ghost canvas-btn" type="button" onClick={() => zoomBy(ZOOM_STEP)}>
-            +
-          </button>
-        </div>
-        <div className="canvas-hint">เลื่อน: ลากพื้นว่าง · ซูม: ลูกกลิ้ง · window ใหม่: วางที่ช่องข้างคอลัมน์</div>
+        <CanvasControls>
+          <div className="canvas-zoom">
+            <button
+              className="btn btn-ghost canvas-btn"
+              type="button"
+              title={t("block.zoomOut")}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                zoomBy(-ZOOM_STEP);
+              }}
+            >
+              −
+            </button>
+            <button
+              className="btn btn-ghost canvas-btn zoom-label"
+              type="button"
+              title={t("block.zoomReset")}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                setZoom(1);
+                setPan({ x: 0, y: 0 });
+              }}
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              className="btn btn-ghost canvas-btn"
+              type="button"
+              title={t("block.zoomIn")}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                zoomBy(ZOOM_STEP);
+              }}
+            >
+              +
+            </button>
+            {locked ? null : (
+              <button
+                className="btn btn-ghost canvas-btn"
+                type="button"
+                title={t("auto.addSurface")}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  addSurface();
+                }}
+              >
+                {t("auto.addSurface")}
+              </button>
+            )}
+          </div>
+        </CanvasControls>
+        <div className="canvas-hint">{t("auto.canvasHint")}</div>
         <div
-          className="canvas-surface"
+          className="canvas-board"
           style={{
             transform:
               zoom === 1
@@ -591,104 +1086,209 @@ export function AutoConditionWorkspace({ tasks, groups, buttons = [], onChange, 
             transformOrigin: "0 0",
           }}
         >
-          <div className="stack canvas-world auto-canvas-world">
-            {groups.length === 0 ? (
-              <DropZone
-                variant="empty"
-                newGroup
-                dragKind={dragKind}
-                active={activeDrop === "new::end"}
-                label="ลาก Trigger หรือ Task card มาวางเพื่อเริ่ม window1"
-              />
-            ) : (
-              <div className="auto-groups">
-                {groups.map((group, groupIndex) => {
-                  const hasTrigger = group.nodes.some(isTriggerNode);
-                  return (
-                    <div className="auto-group-col" key={group.id}>
-                      <DropZone
-                        variant="empty"
-                        newGroup
-                        groupId={group.id}
-                        dragKind={dragKind}
-                        className="auto-col-drop"
-                        active={activeDrop === `new:${group.id}:end`}
-                        label="window ใหม่"
+          {boardSurfaces.map((surface) => (
+            <div className="canvas-surface auto-canvas-surface" key={surface.id}>
+              <div className="auto-surface-bar" onPointerDown={(event) => event.stopPropagation()}>
+                {editingSurfaceId === surface.id && surfaceDraft && !locked ? (
+                  <>
+                    <label className="auto-surface-field">
+                      <span>{t("auto.surfaceName")}</span>
+                      <input
+                        autoFocus
+                        value={surfaceDraft.name}
+                        onChange={(event) => setSurfaceDraft({ ...surfaceDraft, name: event.target.value })}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            saveEditSurface(surface);
+                          }
+                          if (event.key === "Escape") {
+                            event.preventDefault();
+                            cancelEditSurface();
+                          }
+                        }}
                       />
-                      <div className="nest-panel under-main auto-seq-panel">
-                        <div className="nest-title">window{groupIndex + 1}</div>
-                        {group.nodes.map((node, nodeIndex) => {
-                          const trigger = isTriggerNode(node);
-                          const task = trigger ? null : taskMap.get(node.taskId);
-                          const firstAccept = nodeIndex === 0 ? (hasTrigger ? "trigger" : "both") : "task";
-                          return (
-                            <div key={node.id}>
+                    </label>
+                    <label className="auto-surface-field is-num">
+                      <span>{t("auto.surfaceStart")}</span>
+                      <input
+                        type="number"
+                        min="1"
+                        value={surfaceDraft.start}
+                        onChange={(event) => setSurfaceDraft({ ...surfaceDraft, start: event.target.value })}
+                      />
+                    </label>
+                    <label className="auto-surface-field is-num">
+                      <span>{t("auto.surfaceCount")}</span>
+                      <input
+                        type="number"
+                        min={MIN_SURFACE_COUNT}
+                        max={MAX_SURFACE_COUNT}
+                        value={surfaceDraft.count}
+                        onChange={(event) => setSurfaceDraft({ ...surfaceDraft, count: event.target.value })}
+                      />
+                    </label>
+                    <label className="auto-surface-field is-num">
+                      <span>{t("auto.surfaceRows")}</span>
+                      <input
+                        type="number"
+                        min={MIN_SURFACE_ROWS}
+                        max={MAX_SURFACE_ROWS}
+                        value={surfaceDraft.rows}
+                        onChange={(event) => setSurfaceDraft({ ...surfaceDraft, rows: event.target.value })}
+                      />
+                    </label>
+                    <button className="btn btn-primary" type="button" onClick={() => saveEditSurface(surface)}>
+                      {t("common.save")}
+                    </button>
+                    <button className="btn btn-ghost" type="button" onClick={cancelEditSurface}>
+                      {t("common.cancel")}
+                    </button>
+                    {boardSurfaces.length < 2 ? null : (
+                      <button className="btn btn-ghost" type="button" onClick={() => removeSurface(surface.id)}>
+                        {t("auto.removeSurface")}
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <h2
+                    className={"auto-surface-title" + (locked ? "" : " is-editable")}
+                    title={locked ? surface.name : t("auto.surfaceEdit")}
+                    onDoubleClick={() => {
+                      if (!locked) beginEditSurface(surface);
+                    }}
+                  >
+                    {surface.name}
+                  </h2>
+                )}
+              </div>
+              <div className="stack canvas-world auto-canvas-world">
+                <div className="auto-groups" style={{ "--auto-panel-rows": surface.rows }}>
+                  {Array.from({ length: surface.count }, (_, slot) => {
+                    const windowNo = surface.start + slot;
+                    const group = groupByWindow.get(windowNo);
+                    if (!group) {
+                      return (
+                        <div className="auto-group-col" key={`empty-${surface.id}-${windowNo}`}>
+                          <div className="nest-panel under-main auto-seq-panel is-empty">
+                            <div className="nest-title">window{windowNo}</div>
+                            <DropZone
+                              variant="empty"
+                              newGroup
+                              windowNo={windowNo}
+                              dragKind={dragKind}
+                              active={activeDrop === `new:${windowNo}:end`}
+                              label={t("auto.emptyWindow")}
+                            />
+                          </div>
+                        </div>
+                      );
+                    }
+                    const hasCondition = group.nodes.some(isConditionNode);
+                    const conditionNode = group.nodes.find(isConditionNode);
+                    const taskNodes = group.nodes.filter((node) => !isConditionNode(node));
+                    const scrollTasks = taskNodes.length >= 2;
+                    return (
+                      <div className="auto-group-col" key={group.id}>
+                        <div className="nest-panel under-main auto-seq-panel">
+                          <div className="nest-title">window{windowNo}</div>
+                          {conditionNode ? (
+                            <>
                               <DropZone
                                 groupId={group.id}
-                                beforeId={node.id}
-                                accept={firstAccept}
+                                beforeId={conditionNode.id}
+                                windowNo={windowNo}
+                                accept="trigger"
                                 dragKind={dragKind}
-                                active={activeDrop === `g:${group.id}:${node.id}`}
+                                edge
+                                active={activeDrop === `g:${windowNo || group.id}:${conditionNode.id}`}
                               />
-                              <div
-                                className={"workspace-block auto-task-node" + (trigger ? " auto-trigger-node" : "")}
-                                draggable={!locked && !trigger}
-                                onDragStart={(event) => startMoveDrag(event, node)}
-                              >
-                                {trigger ? (
+                              <div className="workspace-block auto-task-node auto-trigger-node">
+                                {isTriggerNode(conditionNode) ? (
                                   <TriggerCanvasCard
-                                    node={node}
+                                    node={conditionNode}
                                     buttons={buttons}
                                     locked={locked}
-                                    onPatch={(patch) => patchNode(node.id, patch)}
+                                    onPatch={(patch) => patchNode(conditionNode.id, patch)}
                                     onMoveDrag={() => setDragKind("trigger")}
                                   />
                                 ) : (
-                                  <article className={"auto-canvas-card" + (task ? "" : " is-missing")}>
-                                    <div className="auto-canvas-top">
-                                      <h3>{task?.name || "Task ถูกลบแล้ว"}</h3>
-                                      {locked ? null : (
-                                        <button className="block-remove" type="button" data-remove={node.id} aria-label="ลบ">
-                                          ×
-                                        </button>
-                                      )}
-                                    </div>
-                                    <p className="auto-task-meta">
-                                      {task ? `${countBlocks(task.blocks)} บล็อก` : "ไม่มีข้อมูลจาก Semi auto"}
-                                    </p>
-                                  </article>
+                                  <BatteryCanvasCard
+                                    node={conditionNode}
+                                    locked={locked}
+                                    onPatch={(patch) => patchNode(conditionNode.id, patch)}
+                                    onMoveDrag={() => setDragKind("trigger")}
+                                  />
                                 )}
                               </div>
-                            </div>
-                          );
-                        })}
-                        <DropZone
-                          groupId={group.id}
-                          accept="task"
-                          dragKind={dragKind}
-                          active={activeDrop === `g:${group.id}:end`}
-                        />
+                            </>
+                          ) : null}
+                          <div
+                            className={"auto-task-list" + (scrollTasks ? " is-scroll auto-task-scroll" : "")}
+                            onWheel={(event) => {
+                              if (scrollTasks) event.stopPropagation();
+                            }}
+                            onPointerDown={(event) => event.stopPropagation()}
+                          >
+                            {taskNodes.map((node, taskIndex) => {
+                              const task = taskMap.get(node.taskId);
+                              const firstAccept = !hasCondition && taskIndex === 0 ? "both" : "task";
+                              return (
+                                <div key={node.id}>
+                                  <DropZone
+                                    groupId={group.id}
+                                    beforeId={node.id}
+                                    windowNo={windowNo}
+                                    accept={firstAccept}
+                                    dragKind={dragKind}
+                                    edge={taskIndex === 0 || taskIndex === taskNodes.length - 1}
+                                    active={activeDrop === `g:${windowNo || group.id}:${node.id}`}
+                                  />
+                                  <div
+                                    className="workspace-block auto-task-node"
+                                    draggable={!locked}
+                                    onDragStart={(event) => startMoveDrag(event, node)}
+                                  >
+                                    <article className={"auto-canvas-card" + (task ? "" : " is-missing")}>
+                                      <div className="auto-canvas-top">
+                                        <h3>{task?.name || "Task ถูกลบแล้ว"}</h3>
+                                        {locked ? null : (
+                                          <button className="block-remove" type="button" data-remove={node.id} aria-label="ลบ">
+                                            ×
+                                          </button>
+                                        )}
+                                      </div>
+                                      <p className="auto-task-meta">
+                                        {task ? `${countBlocks(task.blocks)} บล็อก` : "ไม่มีข้อมูลจาก Semi auto"}
+                                      </p>
+                                    </article>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                            <DropZone
+                              groupId={group.id}
+                              windowNo={windowNo}
+                              accept={hasCondition || taskNodes.length ? "task" : "both"}
+                              dragKind={dragKind}
+                              edge
+                              active={activeDrop === `g:${windowNo || group.id}:end`}
+                            />
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-                <DropZone
-                  variant="empty"
-                  newGroup
-                  dragKind={dragKind}
-                  className="auto-col-drop"
-                  active={activeDrop === "new::end"}
-                  label="window ใหม่"
-                />
+                    );
+                  })}
+                </div>
               </div>
-            )}
-          </div>
+            </div>
+          ))}
         </div>
       </section>
 
       <aside className="preview-panel">
-        <div className="section-title">ลำดับที่วาง</div>
-        <p className="section-help">แต่ละ window คือ 1 คอลัมน์ · Trigger ได้แค่โหนดแรก</p>
+        <div className="section-title">Auto Condition JSON</div>
+        <p className="section-help ui-hint">รายละเอียดข้อมูล JSON</p>
         <pre className="code-preview">{JSON.stringify(preview, null, 2)}</pre>
       </aside>
     </div>

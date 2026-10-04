@@ -1,3 +1,5 @@
+export const APP_VERSION = "2026.09.18";
+
 export const ROUTES = {
   login: "/login",
   tasks: "/tasks",
@@ -13,4 +15,6 @@ export const MONITOR_MAP_ID = 32;
 
 export const THEME_KEY = "aitech.theme";
 export const LOCALE_KEY = "aitech.locale";
+export const HINTS_KEY = "aitech.hints";
+export const CANVAS_CONTROLS_KEY = "aitech.canvasControls";
 

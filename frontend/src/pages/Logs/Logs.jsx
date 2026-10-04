@@ -90,7 +90,7 @@ export function Logs() {
       <div className="view-toolbar">
         <div>
           <h1>{t("nav.logs")}</h1>
-          <p>{t("logs.lead")}</p>
+          <p className="ui-hint">{t("logs.lead")}</p>
         </div>
       </div>
 

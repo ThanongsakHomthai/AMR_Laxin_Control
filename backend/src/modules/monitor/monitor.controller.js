@@ -4,6 +4,10 @@ export async function get(_req, res) {
   res.json(await monitorService.get());
 }
 
+export function getRun(_req, res) {
+  res.json(monitorService.getRun());
+}
+
 export async function save(req, res) {
   res.json(await monitorService.save(req.body || {}));
 }
@@ -20,8 +24,32 @@ export async function listWindows(_req, res) {
   res.json({ windows: await monitorService.listWindows() });
 }
 
+export async function listConWindowStatus(req, res, next) {
+  try {
+    res.json(await monitorService.listConWindowStatusRows(req.query || {}));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function setAutoStatus(req, res, next) {
+  try {
+    res.json(await monitorService.setAutoStatus(req.body || {}));
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function listPrograms(_req, res) {
   res.json({ programs: await monitorService.listPrograms() });
+}
+
+export async function listOperators(req, res, next) {
+  try {
+    res.json({ operators: await monitorService.listOperators(req.query?.type) });
+  } catch (err) {
+    next(err);
+  }
 }
 
 export async function syncRun(req, res, next) {
@@ -35,6 +63,30 @@ export async function syncRun(req, res, next) {
 export async function uploadImage(req, res, next) {
   try {
     res.json(await monitorService.saveUploadedImage(req.body || {}));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function listPictures(_req, res, next) {
+  try {
+    res.json({ pictures: await monitorService.listPictures() });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function savePicture(req, res, next) {
+  try {
+    res.json(await monitorService.savePicture(req.body || {}));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function removePicture(req, res, next) {
+  try {
+    res.json({ ok: await monitorService.removePicture(req.params.id) });
   } catch (err) {
     next(err);
   }

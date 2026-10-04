@@ -92,36 +92,60 @@ export async function startOrder(taskId) {
     throw error;
   }
 
-  const active = await getActiveRun();
-  if (active) {
-    const error = new Error(
-      active.task_id === taskId
-        ? "Order นี้กำลัง Running อยู่แล้ว"
-        : `มี Order อื่นกำลัง Running: ${active.order_name || active.order_id}`
-    );
-    error.status = 409;
-    throw error;
-  }
-
   const orderId = makeOrderId(task.name);
   const orderJson = buildOrderJson(task, orderId);
-  const db = await getPool();
-  const runId = await upsertRunRow(db, {
+  const payload = {
     orderId,
     taskId: task.id,
     orderName: task.name,
     orderJson: JSON.stringify(orderJson),
     status: STATUS_RUNNING,
-  });
-
-  return {
-    runId,
-    orderId,
-    taskId: task.id,
-    orderName: task.name,
-    status: STATUS_RUNNING,
-    orderJson,
   };
+
+  const db = await getPool();
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    await ensureRunRow(conn);
+    const [rows] = await conn.query(
+      `SELECT id, task_id, order_id, order_name, status
+       FROM amr_order_run
+       WHERE id = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [RUN_ROW_ID]
+    );
+    const current = rows[0];
+    if (current && String(current.status) === STATUS_RUNNING) {
+      const error = new Error(
+        current.task_id === taskId
+          ? "Order นี้กำลัง Running อยู่แล้ว"
+          : `มี Order อื่นกำลัง Running: ${current.order_name || current.order_id}`
+      );
+      error.status = 409;
+      throw error;
+    }
+
+    const runId = await upsertRunRow(conn, payload);
+    await conn.commit();
+    return {
+      runId,
+      orderId,
+      taskId: task.id,
+      orderName: task.name,
+      status: STATUS_RUNNING,
+      orderJson,
+    };
+  } catch (err) {
+    try {
+      await conn.rollback();
+    } catch {
+      /* ignore rollback errors */
+    }
+    throw err;
+  } finally {
+    conn.release();
+  }
 }
 
 export async function cancelOrder(taskId) {

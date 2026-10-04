@@ -63,6 +63,7 @@
   --shadow-none: 0 4px 10px rgba(0, 0, 0, 0), 0 14px 32px rgba(0, 0, 0, 0);
   --glass: rgba(18, 24, 33, 0.82);
   --overlay-strong: rgba(12, 16, 23, 0.86);
+  --loading-glow: rgba(94, 234, 212, 0.45);
 }
 
 html[data-theme="light"] {
@@ -98,4 +99,5 @@ html[data-theme="light"] {
   --glass: #ffffff;
   --overlay-strong: rgba(13, 14, 53, 0.4);
   --shadow-none: 0 4px 10px rgba(26, 28, 61, 0.07), 0 14px 32px rgba(26, 28, 61, 0.11);
+  --loading-glow: rgba(77, 85, 243, 0.4);
 }

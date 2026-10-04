@@ -9,10 +9,10 @@ export function getSettings() {
   return api(API_PATHS.settings);
 }
 
-export function saveSettings(items) {
+export function saveSettings(items, extra = {}) {
   return api(API_PATHS.settings, {
     method: "PUT",
-    body: JSON.stringify({ items }),
+    body: JSON.stringify({ items, ...extra }),
   });
 }
 

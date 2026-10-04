@@ -5,6 +5,10 @@ export function getMonitor() {
   return api(API_PATHS.monitor);
 }
 
+export function getMonitorRun() {
+  return api(API_PATHS.monitorRun);
+}
+
 export function saveMonitor(payload) {
   return api(API_PATHS.monitor, { method: "PUT", body: JSON.stringify(payload) });
 }
@@ -27,8 +31,28 @@ export function listMonitorWindows() {
   return api(API_PATHS.monitorWindows);
 }
 
+export function listMonitorConWindowStatus(query = {}) {
+  const params = new URLSearchParams();
+  if (query.window) params.set("window", query.window);
+  if (query.amrId) params.set("amrId", query.amrId);
+  const suffix = params.toString();
+  return api(API_PATHS.monitorConWindowStatus + (suffix ? `?${suffix}` : ""));
+}
+
+export function setMonitorAutoStatus(payload = {}) {
+  return api(API_PATHS.monitorAutoStatus, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function listMonitorPrograms() {
   return api(API_PATHS.monitorPrograms);
+}
+
+export function listMonitorOperators(type = "") {
+  const suffix = type ? `?type=${encodeURIComponent(type)}` : "";
+  return api(API_PATHS.monitorOperators + suffix);
 }
 
 export function syncMonitorRun(running) {
@@ -100,4 +124,24 @@ export async function uploadMonitorImage(file) {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function listMonitorPictures() {
+  return api(API_PATHS.monitorPictures);
+}
+
+export async function saveMonitorPicture({ statusCode, name, file, imageUrl }) {
+  const payload = { statusCode, name, imageUrl: imageUrl || "" };
+  if (file) {
+    const uploaded = await fileToImagePayload(file);
+    Object.assign(payload, uploaded);
+  }
+  return api(API_PATHS.monitorPictures, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteMonitorPicture(id) {
+  return api(`${API_PATHS.monitorPictures}/${encodeURIComponent(id)}`, { method: "DELETE" });
 }

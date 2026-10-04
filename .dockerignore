@@ -1,0 +1,17 @@
+.git
+.gitignore
+node_modules
+**/node_modules
+frontend/dist
+**/*.log
+preview
+chrome-profile
+.env
+.env.*
+!.env.example
+backend/data/*.json
+backend/data/monitor-images/*
+!backend/data/monitor-images/.gitkeep
+agent-transcripts
+.cursor
+*.md

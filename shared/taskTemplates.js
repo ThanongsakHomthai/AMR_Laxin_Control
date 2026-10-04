@@ -5,10 +5,10 @@ export const TASK_TEMPLATES = [
   {
     id: "move",
     label: "Task 1 Move",
-    chainFields: ["areaId", "amrId"],
+    chainFields: ["areaId", "amrId", "priority"],
     taskNames: ["Move"],
     defaults: {
-      taskChain: { areaId: 1, amrId: 1 },
+      taskChain: { areaId: 1, amrId: 1, priority: 0 },
       tasks: [{ taskType: "O0", mapId: 32, endPointCode: "C1" }],
     },
   },
@@ -40,12 +40,76 @@ export const RCS_TASK_FIELDS = [
   { key: "endPointCode", label: "จุดหมาย", type: "endPointCode" },
 ];
 
+export function parseMapId(value, fallback = 32) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+export function applyMapIdToTypePayload(payload, mapId) {
+  const id = parseMapId(mapId, 0);
+  if (!id || !payload) return payload;
+  const tasks = payload.tasks;
+  if (!Array.isArray(tasks) || !tasks.length) return payload;
+  if (tasks.every((task) => Number(task.mapId) === id)) return payload;
+  return {
+    ...payload,
+    tasks: tasks.map((task) => (Number(task.mapId) === id ? task : { ...task, mapId: id })),
+  };
+}
+
+function applyMapIdToBlock(block, mapId) {
+  if (!block || typeof block !== "object") return block;
+  if (block.kind === "main") {
+    const children = block.children || [];
+    let childChanged = false;
+    const nextChildren = children.map((child) => {
+      const updated = applyMapIdToBlock(child, mapId);
+      if (updated !== child) childChanged = true;
+      return updated;
+    });
+    return childChanged ? { ...block, children: nextChildren } : block;
+  }
+  if (block.kind === "task") {
+    const payloadChanged = Number(block.payload?.mapId) !== mapId;
+    const payload = payloadChanged ? { ...(block.payload || {}), mapId } : block.payload;
+    let stepChanged = false;
+    const steps = (block.steps || []).map((step) => {
+      if (step?.kind !== "type") return step;
+      const nextPayload = applyMapIdToTypePayload(step.payload, mapId);
+      if (nextPayload === step.payload) return step;
+      stepChanged = true;
+      return { ...step, payload: nextPayload };
+    });
+    if (!payloadChanged && !stepChanged) return block;
+    return { ...block, payload, steps: stepChanged ? steps : block.steps };
+  }
+  if (block.kind === "type") {
+    const payload = applyMapIdToTypePayload(block.payload, mapId);
+    if (payload === block.payload) return block;
+    return { ...block, payload };
+  }
+  return block;
+}
+
+export function applyMapIdToBlocks(blocks, mapId) {
+  const id = parseMapId(mapId, 0);
+  if (!id || !Array.isArray(blocks) || !blocks.length) return blocks || [];
+  let changed = false;
+  const next = blocks.map((block) => {
+    const updated = applyMapIdToBlock(block, id);
+    if (updated !== block) changed = true;
+    return updated;
+  });
+  return changed ? next : blocks;
+}
+
 export function getTaskTemplate(id) {
   return TASK_TEMPLATES.find((item) => item.id === id) || TASK_TEMPLATES[0];
 }
 
-export function cloneTemplateForm(template) {
-  return structuredClone(template?.defaults || TASK_TEMPLATES[0].defaults);
+export function cloneTemplateForm(template, mapId) {
+  const form = structuredClone(template?.defaults || TASK_TEMPLATES[0].defaults);
+  return applyMapIdToTypePayload(form, mapId) || form;
 }
 
 export function pickTaskChain(raw = {}, keys) {
@@ -72,9 +136,9 @@ export function normalizeRcsTask(raw = {}) {
   return out;
 }
 
-export function buildTypePayload(template, form) {
-  const source = form || cloneTemplateForm(template);
-  const defaults = cloneTemplateForm(template);
+export function buildTypePayload(template, form, mapId) {
+  const source = form || cloneTemplateForm(template, mapId);
+  const defaults = cloneTemplateForm(template, mapId);
   const tasks = defaults.tasks.map((fallback, index) =>
     normalizeRcsTask({ ...fallback, ...((source.tasks || [])[index] || {}) })
   );

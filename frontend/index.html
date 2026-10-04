@@ -11,6 +11,7 @@
           var locale = localStorage.getItem("aitech.locale") === "en" ? "en" : "th";
           var root = document.documentElement;
           root.dataset.theme = theme;
+          root.dataset.showHints = localStorage.getItem("aitech.hints") === "1" ? "1" : "0";
           root.lang = locale;
           root.style.colorScheme = theme;
         } catch (e) {

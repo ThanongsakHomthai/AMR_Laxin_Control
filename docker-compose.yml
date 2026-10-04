@@ -1,0 +1,49 @@
+# ชุดนี้เป็นของ Marco/Web เท่านั้น
+# ห้ามรวม RCS / MySQL :3306 / mysql-ait เข้า compose นี้
+# ใช้รูปแบบที่ docker-compose ตัวเก่าบน Ubuntu รับได้
+version: "3.8"
+
+services:
+  api:
+    image: marco-api:local
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.api
+    restart: unless-stopped
+    env_file:
+      - .env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./backend/data:/app/backend/data
+    expose:
+      - "4000"
+    networks:
+      - web_net
+      - mysql_net
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 25s
+
+  web:
+    image: marco-web:local
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.web
+    restart: unless-stopped
+    ports:
+      - "8085:80"
+    depends_on:
+      - api
+    networks:
+      - web_net
+
+networks:
+  web_net:
+    driver: bridge
+  mysql_net:
+    external:
+      name: aitech-mysql_default

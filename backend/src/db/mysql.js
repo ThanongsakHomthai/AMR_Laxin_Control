@@ -22,30 +22,65 @@ export async function getPool() {
   return poolStarting;
 }
 
+export function isPoolReady() {
+  return Boolean(pool);
+}
+
 async function createPool() {
-  const bootstrap = await mysql.createConnection({
+  const connConfig = {
     host: env.db.host,
+    port: env.db.port,
     user: env.db.user,
     password: env.db.password,
-    multipleStatements: true,
-  });
+    connectTimeout: 8000,
+  };
 
-  await bootstrap.query(
-    `CREATE DATABASE IF NOT EXISTS \`${env.db.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
-  );
-  await bootstrap.end();
+  try {
+    const bootstrap = await mysql.createConnection({
+      ...connConfig,
+      multipleStatements: true,
+    });
+    try {
+      await bootstrap.query(
+        `CREATE DATABASE IF NOT EXISTS \`${env.db.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+      );
+    } catch (err) {
+      console.warn("CREATE DATABASE skipped:", err.message);
+    }
+    await bootstrap.end();
+  } catch (err) {
+    console.warn("MySQL bootstrap skipped:", err.message);
+  }
 
   const next = mysql.createPool({
-    host: env.db.host,
-    user: env.db.user,
-    password: env.db.password,
+    ...connConfig,
     database: env.db.database,
     waitForConnections: true,
     connectionLimit: 10,
+    queueLimit: 40,
+    connectTimeout: 8000,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 10000,
+    idleTimeout: 60000,
+    maxIdle: 5,
+  });
+  next.pool?.on("connection", (connection) => {
+    connection.query("SET SESSION lock_wait_timeout = 8, innodb_lock_wait_timeout = 8");
   });
 
-  await ensureTables(next);
+  const probe = await next.getConnection();
+  try {
+    await probe.query("SET SESSION lock_wait_timeout = 8, innodb_lock_wait_timeout = 8");
+  } finally {
+    probe.release();
+  }
+
   pool = next;
+  try {
+    await ensureTables(next);
+  } catch (err) {
+    console.error("ensureTables failed:", err.message);
+  }
   return pool;
 }
 
@@ -396,6 +431,54 @@ async function ensureTables(db) {
   await ensureIndex(db, "amr_ui_operator", "idx_amr_ui_operator_program", "type, program_name");
 
   await db.query(`
+    CREATE TABLE IF NOT EXISTS amr_picture (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      status_code VARCHAR(32) NOT NULL DEFAULT '0',
+      name VARCHAR(128) NOT NULL DEFAULT '',
+      image_url VARCHAR(512) NOT NULL DEFAULT '',
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX idx_amr_picture_status (status_code)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS amr_raw_data (
+      amr_id VARCHAR(32) NOT NULL,
+      amr_name VARCHAR(64) NOT NULL DEFAULT '',
+      x DOUBLE NULL,
+      y DOUBLE NULL,
+      theta DOUBLE NULL,
+      battery_percentile DOUBLE NULL,
+      status VARCHAR(64) NOT NULL DEFAULT '',
+      task_chain_id VARCHAR(64) NOT NULL DEFAULT '',
+      load_status VARCHAR(32) NOT NULL DEFAULT '',
+      position_name VARCHAR(128) NOT NULL DEFAULT '',
+      position VARCHAR(128) NOT NULL DEFAULT '',
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      PRIMARY KEY (amr_id),
+      INDEX idx_amr_raw_data_updated (updated_at),
+      INDEX idx_amr_raw_data_status (status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+  await ensureColumn(db, "amr_raw_data", "amr_name", "amr_name VARCHAR(64) NOT NULL DEFAULT '' AFTER amr_id");
+  await ensureColumn(db, "amr_raw_data", "x", "x DOUBLE NULL AFTER amr_name");
+  await ensureColumn(db, "amr_raw_data", "y", "y DOUBLE NULL AFTER x");
+  await ensureColumn(db, "amr_raw_data", "theta", "theta DOUBLE NULL AFTER y");
+  await ensureColumn(db, "amr_raw_data", "battery_percentile", "battery_percentile DOUBLE NULL AFTER theta");
+  await ensureColumn(db, "amr_raw_data", "status", "status VARCHAR(64) NOT NULL DEFAULT '' AFTER battery_percentile");
+  await ensureColumn(db, "amr_raw_data", "task_chain_id", "task_chain_id VARCHAR(64) NOT NULL DEFAULT '' AFTER status");
+  await ensureColumn(db, "amr_raw_data", "load_status", "load_status VARCHAR(32) NOT NULL DEFAULT '' AFTER task_chain_id");
+  await ensureColumn(db, "amr_raw_data", "position_name", "position_name VARCHAR(128) NOT NULL DEFAULT '' AFTER load_status");
+  await ensureColumn(db, "amr_raw_data", "position", "position VARCHAR(128) NOT NULL DEFAULT '' AFTER position_name");
+  await ensureColumn(
+    db,
+    "amr_raw_data",
+    "updated_at",
+    "updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP AFTER position"
+  );
+
+  await db.query(`
     CREATE TABLE IF NOT EXISTS amr_battery_log (
       id INT AUTO_INCREMENT PRIMARY KEY,
       amr_id VARCHAR(32) NOT NULL,
@@ -473,6 +556,29 @@ async function ensureTables(db) {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   `);
 
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS amr_setting_other (
+      id TINYINT UNSIGNED NOT NULL,
+      charger_min DECIMAL(6,2) NOT NULL DEFAULT 0,
+      charger_max DECIMAL(6,2) NOT NULL DEFAULT 100,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      PRIMARY KEY (id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  `);
+  await ensureColumn(
+    db,
+    "amr_setting_other",
+    "charger_min",
+    "charger_min DECIMAL(6,2) NOT NULL DEFAULT 0 AFTER id"
+  );
+  await ensureColumn(
+    db,
+    "amr_setting_other",
+    "charger_max",
+    "charger_max DECIMAL(6,2) NOT NULL DEFAULT 100 AFTER charger_min"
+  );
+  await db.query(`INSERT IGNORE INTO amr_setting_other (id, charger_min, charger_max) VALUES (1, 0, 100)`);
+
   await syncConIotData(db);
 
   // Fix NULL created_at if any
@@ -483,7 +589,7 @@ async function ensureTables(db) {
   await ensureRunRow(db);
 }
 
-async function tableExists(db, table) {
+export async function tableExists(db, table) {
   const cached = tableExistsCache.get(table);
   if (cached && Date.now() - cached.at < TABLE_EXISTS_TTL_MS) return cached.exists;
 
@@ -786,7 +892,10 @@ async function runConIotSync(db) {
 
 /** Ensure working row id=1 exists with required fields */
 export async function ensureRunRow(db) {
-  const [rows] = await db.query(`SELECT * FROM amr_order_run WHERE id = 1 LIMIT 1`);
+  const [rows] = await db.query(
+    `SELECT id, order_id, order_name, status, created_at, updated_at
+     FROM amr_order_run WHERE id = 1 LIMIT 1`
+  );
   if (!rows.length) {
     await db.query(
       `INSERT INTO amr_order_run (id, order_id, task_id, order_name, order_json, status, created_at, updated_at)
@@ -954,6 +1063,30 @@ export async function setAllAmrOrderRunAutoStatus(status) {
   return Number(result.affectedRows) || 0;
 }
 
+export async function updateAmrOrderRunAutoStatuses(updates = []) {
+  const rows = (Array.isArray(updates) ? updates : [])
+    .map((item) => ({
+      window_name: String(item?.window_name || "").trim().slice(0, 64),
+      status: String(item?.status ?? "").trim() === "3" ? "3" : "1",
+    }))
+    .filter((item) => item.window_name);
+  if (!rows.length) return 0;
+  const db = await getPool();
+  const cases = rows.map(() => "WHEN window_name = ? THEN ?").join(" ");
+  const params = [];
+  for (const row of rows) {
+    params.push(row.window_name, row.status);
+  }
+  const names = rows.map((row) => row.window_name);
+  params.push(...names);
+  const placeholders = names.map(() => "?").join(", ");
+  const [result] = await db.query(
+    `UPDATE amr_order_run_auto SET status = CASE ${cases} ELSE status END, updated_at = NOW() WHERE window_name IN (${placeholders})`,
+    params
+  );
+  return Number(result.affectedRows) || 0;
+}
+
 export async function saveAmrUiOperator(items = [], { preserveTypes = [] } = {}) {
   const db = await getPool();
   const keep = [];
@@ -1038,6 +1171,18 @@ export async function updateAmrUiOperatorStatus(itemId, status) {
   const id = String(itemId || "").trim().slice(0, 64);
   if (!id) return false;
   const value = status === true || status === 1 || String(status) === "1" ? "1" : "0";
+  const db = await getPool();
+  const [result] = await db.query(
+    `UPDATE amr_ui_operator SET status = ?, updated_at = NOW() WHERE item_id = ?`,
+    [value, id]
+  );
+  return Boolean(result.affectedRows);
+}
+
+export async function updateAmrUiOperatorStatusValue(itemId, status) {
+  const id = String(itemId || "").trim().slice(0, 64);
+  if (!id) return false;
+  const value = String(status ?? "").trim().slice(0, 10) || "0";
   const db = await getPool();
   const [result] = await db.query(
     `UPDATE amr_ui_operator SET status = ?, updated_at = NOW() WHERE item_id = ?`,
@@ -1133,21 +1278,32 @@ export async function getAmrUiOperatorByItemId(itemId) {
 
 export async function listAmrUiOperators(type = "") {
   const db = await getPool();
+  if (!(await tableExists(db, "amr_ui_operator"))) return [];
   const t = String(type || "").trim().slice(0, 32);
   const [rows] = t
     ? await db.query(
-        `SELECT item_id, type, name, status FROM amr_ui_operator WHERE type = ? ORDER BY name ASC, item_id ASC`,
+        `SELECT item_id, type, name, status, ui_json FROM amr_ui_operator WHERE type = ? ORDER BY name ASC, item_id ASC`,
         [t]
       )
     : await db.query(
-        `SELECT item_id, type, name, status FROM amr_ui_operator ORDER BY type ASC, name ASC, item_id ASC`
+        `SELECT item_id, type, name, status, ui_json FROM amr_ui_operator ORDER BY type ASC, name ASC, item_id ASC`
       );
-  return rows.map((row) => ({
-    item_id: String(row.item_id || ""),
-    type: String(row.type || ""),
-    name: String(row.name || "").trim(),
-    status: String(row.status ?? "1"),
-  }));
+  return rows.map((row) => {
+    let ui = null;
+    try {
+      ui = row.ui_json ? (typeof row.ui_json === "string" ? JSON.parse(row.ui_json) : row.ui_json) : null;
+    } catch {
+      ui = null;
+    }
+    return {
+      item_id: String(row.item_id || ""),
+      type: String(row.type || ""),
+      name: String(row.name || "").trim(),
+      status: String(row.status ?? "1"),
+      mode: String(ui?.mode || "").trim(),
+      ui_json: ui,
+    };
+  });
 }
 
 let batteryPruneAt = 0;
@@ -1172,4 +1328,121 @@ export async function logAmrBattery(amrs = []) {
     await db.query(`DELETE FROM amr_battery_log WHERE logged_at < DATE_SUB(NOW(), INTERVAL 1 MONTH)`);
   }
   return rows.length;
+}
+
+export async function listAmrPictures() {
+  const db = await getPool();
+  const [rows] = await db.query(
+    `SELECT id, status_code, name, image_url, updated_at
+     FROM amr_picture
+     ORDER BY status_code ASC, id ASC`
+  );
+  return (rows || []).map((row) => ({
+    id: Number(row.id),
+    statusCode: String(row.status_code || "").trim(),
+    name: String(row.name || "").trim(),
+    imageUrl: String(row.image_url || "").trim(),
+    updatedAt: row.updated_at,
+  }));
+}
+
+export async function upsertAmrPicture(input = {}) {
+  const db = await getPool();
+  const id = Number(input.id);
+  const statusCode = String(input.statusCode ?? input.status_code ?? "0").trim().slice(0, 32) || "0";
+  const name = String(input.name || "").trim().slice(0, 128);
+  const imageUrl = String(input.imageUrl ?? input.image_url ?? "").trim().slice(0, 512);
+  if (!imageUrl) {
+    const err = new Error("ต้องมี image url");
+    err.status = 400;
+    throw err;
+  }
+  if (Number.isFinite(id) && id > 0) {
+    await db.query(
+      `UPDATE amr_picture SET status_code = ?, name = ?, image_url = ?, updated_at = NOW() WHERE id = ?`,
+      [statusCode, name, imageUrl, id]
+    );
+    return { id, statusCode, name, imageUrl };
+  }
+  const [result] = await db.query(
+    `INSERT INTO amr_picture (status_code, name, image_url) VALUES (?, ?, ?)`,
+    [statusCode, name, imageUrl]
+  );
+  return { id: Number(result.insertId), statusCode, name, imageUrl };
+}
+
+export async function deleteAmrPicture(pictureId) {
+  const id = Number(pictureId);
+  if (!Number.isFinite(id) || id <= 0) return false;
+  const db = await getPool();
+  const [result] = await db.query(`DELETE FROM amr_picture WHERE id = ?`, [id]);
+  return Boolean(result.affectedRows);
+}
+
+function mapConWindowStatusRow(row) {
+  return {
+    windowKey: String(row.window_key || "").trim(),
+    windowName: String(row.window_name || "").trim(),
+    source: String(row.source || "").trim(),
+    sourceId: String(row.source_id || "").trim(),
+    amrId: String(row.amr_id || "").trim(),
+    type: String(row.type || "").trim(),
+    status: String(row.status ?? "").trim(),
+    updatedAt: row.updated_at,
+  };
+}
+
+export async function listConWindowStatus(filters = {}) {
+  const db = await getPool();
+  if (!(await tableExists(db, "con_window_status"))) return [];
+  const windowName = String(filters.windowName || filters.window || "").trim().slice(0, 64);
+  const amrId = String(filters.amrId || "").trim().slice(0, 32);
+  const where = [];
+  const params = [];
+  if (windowName) {
+    where.push("window_name = ?");
+    params.push(windowName);
+  }
+  if (amrId) {
+    where.push("amr_id = ?");
+    params.push(amrId);
+  }
+  try {
+    const [rows] = await db.query(
+      `SELECT window_key, window_name, source, source_id, amr_id, type, status, updated_at
+       FROM con_window_status
+       ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+       ORDER BY amr_id ASC, window_name ASC, window_key ASC`,
+      params
+    );
+    return (rows || []).map(mapConWindowStatusRow);
+  } catch {
+    return [];
+  }
+}
+
+export async function listConWindowStatusByAmr(amrId) {
+  const id = String(amrId || "").trim().slice(0, 32);
+  if (!id) return [];
+  return listConWindowStatus({ amrId: id });
+}
+
+export async function listConWindowStatusByAmrIds(amrIds) {
+  const ids = [...new Set((amrIds || []).map((id) => String(id || "").trim().slice(0, 32)).filter(Boolean))];
+  if (!ids.length) return [];
+  const db = await getPool();
+  if (!(await tableExists(db, "con_window_status"))) return [];
+  const placeholders = ids.map(() => "?").join(", ");
+  try {
+    const [rows] = await db.query(
+      `SELECT window_key, window_name, source, source_id, amr_id, type, status, updated_at
+       FROM con_window_status
+       WHERE amr_id IN (${placeholders})
+       ORDER BY amr_id ASC, window_name ASC, window_key ASC`,
+      ids
+    );
+    return (rows || []).map(mapConWindowStatusRow);
+  } catch {
+    return [];
+  }
 }

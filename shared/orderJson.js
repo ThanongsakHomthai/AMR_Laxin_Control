@@ -5,6 +5,21 @@ function serializeIo(block) {
   return serializeIoBlock(block);
 }
 
+export function serializeWordLampBlock(block) {
+  const payload = block?.payload || {};
+  return {
+    kind: "wordlamp",
+    itemId: String(payload.itemId || payload.item_id || "").trim(),
+    name: String(payload.name || "").trim(),
+    value: String(payload.value ?? "").trim(),
+  };
+}
+
+function serializeSetWaitChild(block) {
+  if (block?.kind === "wordlamp") return serializeWordLampBlock(block);
+  return serializeIo(block);
+}
+
 function serializeStep(block) {
   if (block.kind === "position") return { kind: "position", value: block.payload?.value || "" };
   if (block.kind === "type") return serializeTypePayload(block.payload);
@@ -28,12 +43,13 @@ function serializeHolder(block) {
   return {
     kind: block.kind,
     name: block.payload?.name || "",
-    ios: (block.children || []).map(serializeIo),
+    ios: (block.children || []).map(serializeSetWaitChild),
   };
 }
 
 function serializeSequenceItem(child) {
   if (child.kind === "io") return serializeIo(child);
+  if (child.kind === "wordlamp") return serializeWordLamp(child);
   if (child.kind === "set" || child.kind === "wait") return serializeHolder(child);
   if (child.kind === "count") {
     return {

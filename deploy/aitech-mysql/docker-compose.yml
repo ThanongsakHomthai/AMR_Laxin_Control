@@ -1,0 +1,22 @@
+# MySQL ใหม่ของ Marco เท่านั้น
+# โฟลเดอร์นี้แยกจาก RCS ห้ามรวมเข้า compose ของ RCS
+# รันเฉพาะที่ /home/agvman/deploy/aitech-mysql
+# Host 3307 → ใน container 3306
+# อย่าใช้พอร์ต 3306 (ของ RCS)
+version: "3.8"
+
+services:
+  mysql-ait:
+    image: mysql:8.0
+    container_name: mysql-ait
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: aitech_db
+      MYSQL_USER: aitech
+      MYSQL_PASSWORD: 123456
+      MYSQL_ROOT_PASSWORD: 123456
+    ports:
+      - "127.0.0.1:3307:3306"
+    volumes:
+      - ./data:/var/lib/mysql
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --default-authentication-plugin=mysql_native_password

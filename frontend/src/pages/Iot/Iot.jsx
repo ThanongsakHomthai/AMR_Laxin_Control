@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { IotPager } from "@/components/IotPager.jsx";
 import { createDevice, deleteDevice, getDeviceIo, listConfigs, listDevices, saveDeviceIo, updateDevice } from "@/services/iotService.js";
 import { startPoll } from "@/utils/poll.js";
 import { usePrefs } from "@/hooks/usePrefs.js";
+import { clampPage, pageCountForLength } from "@/utils/pager.js";
 
 const EMPTY = {
   id: "",
@@ -151,8 +153,8 @@ export function Iot() {
     }
   }
 
-  const devicePageCount = Math.max(1, Math.ceil(devices.length / DEVICE_PAGE_SIZE));
-  const safeDevicePage = Math.min(devicePage, devicePageCount);
+  const devicePageCount = pageCountForLength(devices.length, DEVICE_PAGE_SIZE);
+  const safeDevicePage = clampPage(devicePage, devicePageCount);
   const pagedDevices = devices.slice(
     (safeDevicePage - 1) * DEVICE_PAGE_SIZE,
     safeDevicePage * DEVICE_PAGE_SIZE
@@ -163,17 +165,17 @@ export function Iot() {
       <div className="view-toolbar">
         <div>
           <h1>{t("iot.title")}</h1>
-          <p>{t("iot.lead")}</p>
+          <p className="ui-hint">{t("iot.lead")}</p>
         </div>
       </div>
       <div className="iot-layout">
         <form className="iot-form" onSubmit={onSubmit} noValidate>
           <h2 className="section-title">{t("iot.connTitle")}</h2>
-          <p className="section-help">{t("iot.connHelp")}</p>
+          <p className="section-help ui-hint">{t("iot.connHelp")}</p>
           <div className="form-grid">
             <div className="field-row">
               <div className={"field" + (idError ? " is-invalid" : "")}>
-                <label htmlFor="device-id">id</label>
+                <label htmlFor="device-id">Name</label>
                 <input
                   id="device-id"
                   ref={idInputRef}
@@ -245,7 +247,7 @@ export function Iot() {
 
           <div className="iot-config-section">
             <h3 className="iot-config-title">{t("iot.addedTitle")}</h3>
-            <p className="section-help">{t("iot.addedHelp")}</p>
+            <p className="section-help ui-hint">{t("iot.addedHelp")}</p>
             {configs.length === 0 ? (
               <div className="empty-list">{t("iot.empty")}</div>
             ) : (
@@ -293,7 +295,7 @@ export function Iot() {
 
         <aside className="iot-list">
           <h2 className="section-title">{t("iot.ioTitle")}</h2>
-          <p className="section-help">{t("iot.ioHelp")}</p>
+          <p className="section-help ui-hint">{t("iot.ioHelp")}</p>
           {devices.length === 0 ? (
             <div className="empty-list">{t("iot.empty")}</div>
           ) : (
@@ -345,29 +347,12 @@ export function Iot() {
                   </article>
                 ))}
               </div>
-              <nav className="iot-pager" aria-label={t("iot.pager")}>
-                <button type="button" disabled={safeDevicePage <= 1} onClick={() => setDevicePage(safeDevicePage - 1)}>
-                  Previous
-                </button>
-                {Array.from({ length: devicePageCount }, (_, i) => i + 1).map((page) => (
-                  <button
-                    key={page}
-                    type="button"
-                    className={"iot-pager-page" + (page === safeDevicePage ? " is-active" : "")}
-                    aria-current={page === safeDevicePage ? "page" : undefined}
-                    onClick={() => setDevicePage(page)}
-                  >
-                    {page}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  disabled={safeDevicePage >= devicePageCount}
-                  onClick={() => setDevicePage(safeDevicePage + 1)}
-                >
-                  Next
-                </button>
-              </nav>
+              <IotPager
+                page={safeDevicePage}
+                pageCount={devicePageCount}
+                onPageChange={setDevicePage}
+                ariaLabel={t("iot.pager")}
+              />
             </>
           )}
         </aside>

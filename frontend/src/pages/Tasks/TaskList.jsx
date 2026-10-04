@@ -1,13 +1,47 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { createTask, deleteTask, listTasks, updateTask } from "@/services/taskService.js";
+import { createTask, deleteTask, importTasks, listTasks, updateTask } from "@/services/taskService.js";
 import { cancelOrder, getActiveOrder, startOrder } from "@/services/agvService.js";
-import { countBlocks } from "@/components/tasks/blockModel.js";
+import { cloneBlockWithNewIds, countBlocks } from "@/components/tasks/blockModel.js";
+import { IotPager } from "@/components/IotPager.jsx";
 import { ROUTES } from "@/constants/config.js";
+import { MonitorRunLockOverlay } from "@/components/MonitorRunLockOverlay.jsx";
+import { useMonitorRunning } from "@/hooks/useMonitorRunning.js";
 import { usePrefs } from "@/hooks/usePrefs.js";
+import { paginateTaskGrid } from "@/utils/pager.js";
+import { TRANSFER_KINDS } from "@/utils/jsonTransfer.js";
+import { JsonTransferButtons } from "@/components/JsonTransferButtons.jsx";
+
+const TASK_GRID_PAGE_SLOTS = 18;
+const TASK_CARD_CLIP_KIND = "aitech.task-card";
+
+function cloneTaskBlocks(blocks) {
+  return (Array.isArray(blocks) ? blocks : []).map((block) => cloneBlockWithNewIds(block)).filter(Boolean);
+}
+
+function uniqueCopyName(sourceName, names, t) {
+  const used = new Set((names || []).map((name) => String(name || "").trim()));
+  const base = String(sourceName || "").trim() || "Order";
+  const first = t("semi.copyName", { name: base });
+  if (!used.has(first)) return first;
+  let n = 2;
+  while (used.has(t("semi.copyNameN", { name: base, n }))) n += 1;
+  return t("semi.copyNameN", { name: base, n });
+}
+
+function parseTaskCardClip(text) {
+  try {
+    const data = JSON.parse(String(text || ""));
+    if (data?.kind !== TASK_CARD_CLIP_KIND || !Array.isArray(data.blocks)) return null;
+    return { name: String(data.name || ""), blocks: data.blocks };
+  } catch {
+    return null;
+  }
+}
 
 export function TaskList() {
   const { t } = usePrefs();
+  const monitorRunning = useMonitorRunning();
   const navigate = useNavigate();
   const [tasks, setTasks] = useState([]);
   const [active, setActive] = useState(null);
@@ -19,6 +53,13 @@ export function TaskList() {
   const [deleteCode, setDeleteCode] = useState("");
   const [deleteError, setDeleteError] = useState("");
   const [startTarget, setStartTarget] = useState(null);
+  const [taskPage, setTaskPage] = useState(1);
+  const [selectedId, setSelectedId] = useState("");
+  const clipboardRef = useRef(null);
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
+
+  const { pagedTasks, showAdd, pageCount, safePage } = paginateTaskGrid(tasks, taskPage, TASK_GRID_PAGE_SLOTS);
 
   async function refresh() {
     try {
@@ -35,13 +76,87 @@ export function TaskList() {
     refresh();
   }, []);
 
+  useEffect(() => {
+    setTaskPage((page) => Math.min(page, pageCount));
+  }, [pageCount]);
+
   const runningTaskId = active?.task_id || null;
   const locked = Boolean(runningTaskId);
+
+  useEffect(() => {
+    function onKey(event) {
+      if (editingId || deleteTarget || startTarget) return;
+      if (event.target?.closest?.("input, textarea, select")) return;
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod) return;
+      const key = String(event.key || "").toLowerCase();
+      if (key === "c") {
+        const task = tasksRef.current.find((item) => item.id === selectedId);
+        if (!task) return;
+        event.preventDefault();
+        copyTaskCard(task);
+        return;
+      }
+      if (key === "v") {
+        event.preventDefault();
+        pasteTaskCard();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editingId, deleteTarget, startTarget, selectedId, locked, t]);
 
   async function addTask() {
     if (locked) return;
     const task = await createTask({ name: `Order ${tasks.length + 1}`, blocks: [] });
     setTasks((current) => [...current, task]);
+    setSelectedId(task.id);
+  }
+
+  function copyTaskCard(task) {
+    if (!task) return;
+    const payload = {
+      kind: TASK_CARD_CLIP_KIND,
+      name: task.name || "",
+      blocks: task.blocks || [],
+    };
+    clipboardRef.current = payload;
+    setSelectedId(task.id);
+    try {
+      void navigator.clipboard.writeText(JSON.stringify(payload));
+    } catch {
+      /* memory clipboard still works */
+    }
+  }
+
+  async function pasteTaskCard() {
+    if (locked) return;
+    let payload = clipboardRef.current;
+    try {
+      const fromClipboard = parseTaskCardClip(await navigator.clipboard.readText());
+      if (fromClipboard) payload = fromClipboard;
+    } catch {
+      /* use in-memory copy */
+    }
+    if (!payload || !Array.isArray(payload.blocks)) {
+      setError(t("semi.pasteEmpty"));
+      return;
+    }
+    const current = tasksRef.current;
+    const name = uniqueCopyName(payload.name, current.map((item) => item.name), t);
+    setBusyId("paste");
+    setError("");
+    try {
+      const task = await createTask({ name, blocks: cloneTaskBlocks(payload.blocks) });
+      const next = [...current, task];
+      setTasks(next);
+      setSelectedId(task.id);
+      setTaskPage(paginateTaskGrid(next, 9999, TASK_GRID_PAGE_SLOTS).pageCount);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId("");
+    }
   }
 
   function askDelete(event, task) {
@@ -151,11 +266,34 @@ export function TaskList() {
   }
 
   return (
-    <section className="page-view">
+    <section className={"page-view" + (monitorRunning ? " page-view--run-locked" : "")}>
       <div className="view-toolbar">
         <div>
           <h1>{t("nav.semi")}</h1>
-          <p>{t("semi.lead")}</p>
+          <p className="ui-hint">{t("semi.lead")}</p>
+        </div>
+        <div className="toolbar-actions">
+          <JsonTransferButtons
+            expectedKind={TRANSFER_KINDS.semiAuto}
+            filenamePrefix="aitech-semi-auto"
+            importDisabled={locked || monitorRunning}
+            buildExport={() => ({
+              kind: TRANSFER_KINDS.semiAuto,
+              version: 1,
+              exportedAt: new Date().toISOString(),
+              tasks: tasks.map((task) => ({
+                id: task.id,
+                name: task.name,
+                blocks: task.blocks || [],
+                createdAt: task.createdAt,
+              })),
+            })}
+            onImport={async (data) => {
+              const next = await importTasks(Array.isArray(data.tasks) ? data.tasks : []);
+              setTasks(Array.isArray(next) ? next : []);
+            }}
+            onError={(message) => setError(message)}
+          />
         </div>
       </div>
       <div className="hint-bar">
@@ -166,8 +304,9 @@ export function TaskList() {
           {error}
         </p>
       ) : null}
-      <div className="task-grid">
-        {tasks.map((task) => {
+      <div className="task-grid-shell">
+        <div className="task-grid">
+        {pagedTasks.map((task) => {
           const isRunning = runningTaskId === task.id;
           const isLocked = locked && !isRunning;
           const isEditing = editingId === task.id;
@@ -177,8 +316,10 @@ export function TaskList() {
               className={
                 "task-card" +
                 (isRunning ? " is-running" : "") +
-                (isLocked ? " is-locked" : "")
+                (isLocked ? " is-locked" : "") +
+                (selectedId === task.id ? " is-selected" : "")
               }
+              onClick={() => setSelectedId(task.id)}
               onDoubleClick={() => openEditor(task.id)}
               title={
                 isRunning
@@ -264,16 +405,25 @@ export function TaskList() {
             </article>
           );
         })}
-        <button
-          className={"task-card add" + (locked ? " is-locked" : "")}
-          type="button"
-          onClick={addTask}
-          disabled={locked}
-        >
-          <span className="plus">+</span>
-          <strong>{t("semi.create")}</strong>
-          <span>{t("semi.createHint")}</span>
-        </button>
+        {showAdd ? (
+          <button
+            className={"task-card add" + (locked ? " is-locked" : "")}
+            type="button"
+            onClick={addTask}
+            disabled={locked}
+          >
+            <span className="plus">+</span>
+            <strong>{t("semi.create")}</strong>
+            <span>{t("semi.createHint")}</span>
+          </button>
+        ) : null}
+        </div>
+        <IotPager
+          page={safePage}
+          pageCount={pageCount}
+          onPageChange={setTaskPage}
+          ariaLabel={t("semi.pager")}
+        />
       </div>
 
       {startTarget ? (
@@ -365,6 +515,7 @@ export function TaskList() {
           </div>
         </div>
       ) : null}
+      {monitorRunning ? <MonitorRunLockOverlay /> : null}
     </section>
   );
 }
