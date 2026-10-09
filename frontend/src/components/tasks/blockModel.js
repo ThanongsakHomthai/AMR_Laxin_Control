@@ -7,6 +7,7 @@ export function createBlock(kind, extraPayload = {}) {
     task: { name: "Task ใหม่" },
     set: { name: "Set" },
     wait: { name: "Wait" },
+    condition: { op: "OR" },
     count: { programId: "", programName: "" },
     wordlamp: { itemId: "", name: "", value: "" },
     position: { value: "" },
@@ -16,6 +17,8 @@ export function createBlock(kind, extraPayload = {}) {
 
   const block = { id: newId(), kind, payload: { ...payload, ...extraPayload } };
   if (kind === "main" || isIoHolder(kind)) block.children = [];
+  if (kind === "wait") block.conditions = [];
+  if (kind === "condition") block.wait = null;
   if (kind === "task") block.steps = [];
   return block;
 }
@@ -48,11 +51,25 @@ function serializeTask(task) {
   };
 }
 
+function serializeCondition(block) {
+  return {
+    kind: "condition",
+    op: "OR",
+    wait: block.wait ? serializeHolder(block.wait) : null,
+  };
+}
+
 function serializeHolder(block) {
+  const children = block.children || [];
+  const flow = children.filter((child) => child.kind !== "io" && child.kind !== "wordlamp");
   return {
     kind: block.kind,
     name: block.payload?.name || "",
-    ios: (block.children || []).map(serializeSetWaitChild),
+    ios: children.filter((child) => child.kind === "io" || child.kind === "wordlamp").map(serializeSetWaitChild),
+    ...(flow.length ? { flow: flow.map(serializeSequenceItem) } : {}),
+    ...(block.kind === "wait" && (block.conditions || []).length
+      ? { conditions: block.conditions.map(serializeCondition) }
+      : {}),
   };
 }
 
@@ -87,20 +104,19 @@ export function toGroupedJson(blocks) {
   };
 }
 
+function countNode(node) {
+  if (!node) return 0;
+  let total = 1;
+  for (const child of node.children || []) total += countNode(child);
+  for (const step of node.steps || []) total += 1;
+  for (const condition of node.conditions || []) {
+    total += 1 + (condition.wait ? countNode(condition.wait) : 0);
+  }
+  return total;
+}
+
 export function countBlocks(blocks) {
-  return (blocks || []).reduce((sum, main) => {
-    const children = main.children || [];
-    return (
-      sum +
-      1 +
-      children.reduce((inner, child) => {
-        if (child.kind === "io" || child.kind === "wordlamp") return inner + 1;
-        if (isIoHolder(child.kind)) return inner + 1 + (child.children?.length || 0);
-        if (child.kind === "count") return inner + 1;
-        return inner + 1 + (child.steps?.length || 0);
-      }, 0)
-    );
-  }, 0);
+  return (blocks || []).reduce((sum, main) => sum + countNode(main), 0);
 }
 
 export function taskHasKind(task, kind) {
@@ -132,6 +148,10 @@ export function cloneBlockWithNewIds(block) {
   if (Array.isArray(block.children)) {
     next.children = block.children.map((child) => cloneBlockWithNewIds(child)).filter(Boolean);
   }
+  if (Array.isArray(block.conditions)) {
+    next.conditions = block.conditions.map((child) => cloneBlockWithNewIds(child)).filter(Boolean);
+  }
+  if (block.wait) next.wait = cloneBlockWithNewIds(block.wait);
   if (Array.isArray(block.steps)) {
     next.steps = block.steps.map((step) => cloneBlockWithNewIds(step)).filter(Boolean);
   }

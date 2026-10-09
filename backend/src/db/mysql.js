@@ -1,6 +1,7 @@
 import mysql from "mysql2/promise";
 import { buildTaskCardJson } from "@aitech/shared";
 import { env } from "../config/env.js";
+import { createGate } from "../store/asyncGate.js";
 
 let pool = null;
 let poolStarting = null;
@@ -455,6 +456,7 @@ async function ensureTables(db) {
       load_status VARCHAR(32) NOT NULL DEFAULT '',
       position_name VARCHAR(128) NOT NULL DEFAULT '',
       position VARCHAR(128) NOT NULL DEFAULT '',
+      un_finish_route JSON NULL,
       updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
       PRIMARY KEY (amr_id),
       INDEX idx_amr_raw_data_updated (updated_at),
@@ -471,6 +473,7 @@ async function ensureTables(db) {
   await ensureColumn(db, "amr_raw_data", "load_status", "load_status VARCHAR(32) NOT NULL DEFAULT '' AFTER task_chain_id");
   await ensureColumn(db, "amr_raw_data", "position_name", "position_name VARCHAR(128) NOT NULL DEFAULT '' AFTER load_status");
   await ensureColumn(db, "amr_raw_data", "position", "position VARCHAR(128) NOT NULL DEFAULT '' AFTER position_name");
+  await ensureColumn(db, "amr_raw_data", "un_finish_route", "un_finish_route JSON NULL AFTER position");
   await ensureColumn(
     db,
     "amr_raw_data",
@@ -990,36 +993,80 @@ export async function getAmrDataTaskJsonByNames(names) {
   return map;
 }
 
-export async function saveAmrOrderRunAuto(windows = []) {
-  const db = await getPool();
-  const keep = [];
+function isRetryableLock(err) {
+  const errno = Number(err?.errno);
+  const code = String(err?.code || "");
+  return errno === 1213 || errno === 1205 || code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT";
+}
 
+const withAutoTable = createGate();
+
+function withAutoWrite(fn) {
+  return withAutoTable(async () => {
+    let last = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        return await fn();
+      } catch (err) {
+        last = err;
+        if (!isRetryableLock(err) || attempt === 2) throw err;
+      }
+    }
+    throw last;
+  });
+}
+
+export function saveAmrOrderRunAuto(windows = []) {
+  return withAutoWrite(() => saveAmrOrderRunAutoNow(windows));
+}
+
+async function saveAmrOrderRunAutoNow(windows = []) {
+  const db = await getPool();
+  const rows = [];
   for (const window of windows) {
     const windowName = String(window.window_name || "").trim().slice(0, 64);
     if (!windowName) continue;
-    keep.push(windowName);
-    await db.query(
-      `INSERT INTO amr_order_run_auto (window_name, window_index, group_id, order_json, status)
-       VALUES (?, ?, ?, ?, '1')
-       ON DUPLICATE KEY UPDATE
-         window_index = VALUES(window_index),
-         group_id = VALUES(group_id),
-         order_json = VALUES(order_json),
-         updated_at = NOW()`,
-      [
-        windowName,
-        Number(window.window_index) || keep.length,
-        String(window.group_id || ""),
-        JSON.stringify(window.order_json ?? null),
-      ]
-    );
+    rows.push({
+      windowName,
+      windowIndex: Number(window.window_index) || rows.length + 1,
+      groupId: String(window.group_id || ""),
+      orderJson: JSON.stringify(window.order_json ?? null),
+    });
   }
+  rows.sort((a, b) => a.windowName.localeCompare(b.windowName));
 
-  if (keep.length) {
-    const placeholders = keep.map(() => "?").join(", ");
-    await db.query(`DELETE FROM amr_order_run_auto WHERE window_name NOT IN (${placeholders})`, keep);
-  } else {
-    await db.query(`DELETE FROM amr_order_run_auto`);
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    for (const row of rows) {
+      await conn.query(
+        `INSERT INTO amr_order_run_auto (window_name, window_index, group_id, order_json, status)
+         VALUES (?, ?, ?, ?, '1')
+         ON DUPLICATE KEY UPDATE
+           window_index = VALUES(window_index),
+           group_id = VALUES(group_id),
+           order_json = VALUES(order_json),
+           updated_at = NOW()`,
+        [row.windowName, row.windowIndex, row.groupId, row.orderJson]
+      );
+    }
+    if (rows.length) {
+      const keep = rows.map((row) => row.windowName);
+      const placeholders = keep.map(() => "?").join(", ");
+      await conn.query(`DELETE FROM amr_order_run_auto WHERE window_name NOT IN (${placeholders})`, keep);
+    } else {
+      await conn.query(`DELETE FROM amr_order_run_auto`);
+    }
+    await conn.commit();
+  } catch (err) {
+    try {
+      await conn.rollback();
+    } catch {
+      /* ignore rollback errors */
+    }
+    throw err;
+  } finally {
+    conn.release();
   }
 }
 
@@ -1038,7 +1085,11 @@ export async function listAmrOrderRunAuto() {
   }));
 }
 
-export async function updateAmrOrderRunAutoStatus(windowName, status) {
+export function updateAmrOrderRunAutoStatus(windowName, status) {
+  return withAutoWrite(() => updateAmrOrderRunAutoStatusNow(windowName, status));
+}
+
+async function updateAmrOrderRunAutoStatusNow(windowName, status) {
   const name = String(windowName || "").trim().slice(0, 64);
   if (!name) return false;
   const value = String(status ?? "").trim().slice(0, 10) || "1";
@@ -1055,7 +1106,11 @@ export async function updateAmrOrderRunAutoStatus(windowName, status) {
   return Boolean(loose.affectedRows);
 }
 
-export async function setAllAmrOrderRunAutoStatus(status) {
+export function setAllAmrOrderRunAutoStatus(status) {
+  return withAutoWrite(() => setAllAmrOrderRunAutoStatusNow(status));
+}
+
+async function setAllAmrOrderRunAutoStatusNow(status) {
   const value = String(status ?? "").trim().slice(0, 10) || "1";
   if (value !== "1" && value !== "3") return 0;
   const db = await getPool();
@@ -1063,7 +1118,11 @@ export async function setAllAmrOrderRunAutoStatus(status) {
   return Number(result.affectedRows) || 0;
 }
 
-export async function updateAmrOrderRunAutoStatuses(updates = []) {
+export function updateAmrOrderRunAutoStatuses(updates = []) {
+  return withAutoWrite(() => updateAmrOrderRunAutoStatusesNow(updates));
+}
+
+async function updateAmrOrderRunAutoStatusesNow(updates = []) {
   const rows = (Array.isArray(updates) ? updates : [])
     .map((item) => ({
       window_name: String(item?.window_name || "").trim().slice(0, 64),

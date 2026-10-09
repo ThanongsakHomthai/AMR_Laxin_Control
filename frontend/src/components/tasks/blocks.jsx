@@ -32,8 +32,9 @@ const FIELD_LABEL_KEYS = {
 };
 
 function RemoveButton({ id }) {
+  const { t } = usePrefs();
   return (
-    <button className="block-remove" type="button" data-remove={id} aria-label="ลบ">
+    <button className="block-remove" type="button" data-remove={id} aria-label={t("common.delete")}>
       ×
     </button>
   );
@@ -47,6 +48,7 @@ function toggleCollapsed(block, onChange) {
 }
 
 function FoldHeader({ block, onChange, title, summary }) {
+  const { t } = usePrefs();
   const collapsed = Boolean(block.payload?.collapsed);
   return (
     <header className="fold-head">
@@ -54,7 +56,7 @@ function FoldHeader({ block, onChange, title, summary }) {
         type="button"
         className="fold-toggle"
         aria-expanded={!collapsed}
-        title={collapsed ? "ขยาย" : "พับ"}
+        title={collapsed ? t("block.expand") : t("block.collapse")}
         onPointerDown={(event) => event.stopPropagation()}
         onMouseDown={(event) => event.stopPropagation()}
         onClick={() => toggleCollapsed(block, onChange)}
@@ -168,6 +170,9 @@ function FieldInput({ field, value, mapId, onChange }) {
 }
 
 export function MainBlock({ block, onChange }) {
+  const { t } = usePrefs();
+  const title = block.payload.title || "";
+  const shown = !title || title === "โปรแกรมหลัก" || title === "Main program" ? t("block.defaultMain") : title;
   return (
     <div className="prog-block kind-main">
       <header>
@@ -175,9 +180,9 @@ export function MainBlock({ block, onChange }) {
         <RemoveButton id={block.id} />
       </header>
       <input
-        value={block.payload.title || ""}
+        value={shown}
         onChange={(event) => onChange({ ...block, payload: { ...block.payload, title: event.target.value } })}
-        placeholder="ชื่อหัวข้อโปรแกรม"
+        placeholder={t("block.mainPh")}
         draggable={false}
         onPointerDown={(event) => event.stopPropagation()}
         onMouseDown={(event) => event.stopPropagation()}
@@ -187,7 +192,10 @@ export function MainBlock({ block, onChange }) {
 }
 
 export function TaskBlock({ block, onChange }) {
+  const { t } = usePrefs();
   const collapsed = Boolean(block.payload?.collapsed);
+  const name = block.payload.name || "";
+  const shown = !name || name === "Task ใหม่" || name === "New task" ? t("block.defaultTask") : name;
   return (
     <div className={"prog-block kind-task" + (collapsed ? " is-collapsed" : "")}>
       <FoldHeader
@@ -199,12 +207,12 @@ export function TaskBlock({ block, onChange }) {
       {collapsed ? null : (
         <input
           className="task-name-input"
-          value={block.payload.name || ""}
+          value={shown}
           draggable={false}
           onPointerDown={(event) => event.stopPropagation()}
           onMouseDown={(event) => event.stopPropagation()}
           onChange={(event) => onChange({ ...block, payload: { ...block.payload, name: event.target.value } })}
-          placeholder="ชื่อชุดงาน"
+          placeholder={t("block.taskPh")}
         />
       )}
     </div>
@@ -237,11 +245,29 @@ function NamedHolderBlock({ block, onChange, title, placeholder }) {
 }
 
 export function SetBlock({ block, onChange }) {
-  return <NamedHolderBlock block={block} onChange={onChange} title="Set" placeholder="ชื่อ Set" />;
+  const { t } = usePrefs();
+  return <NamedHolderBlock block={block} onChange={onChange} title="Set" placeholder={t("block.setPh")} />;
 }
 
 export function WaitBlock({ block, onChange }) {
-  return <NamedHolderBlock block={block} onChange={onChange} title="Wait" placeholder="ชื่อ Wait" />;
+  const { t } = usePrefs();
+  return <NamedHolderBlock block={block} onChange={onChange} title="Wait" placeholder={t("block.waitPh")} />;
+}
+
+export function ConditionBlock({ block }) {
+  const { t } = usePrefs();
+  return (
+    <div className="prog-block kind-condition">
+      <header>
+        <span>Condition</span>
+        <RemoveButton id={block.id} />
+      </header>
+      <div className="condition-op">
+        <span>{t("block.conditionOp")}</span>
+        <strong>OR</strong>
+      </div>
+    </div>
+  );
 }
 
 export function CountBlock({ block, onChange }) {
@@ -409,6 +435,7 @@ export function WordLampBlock({ block, onChange }) {
 }
 
 export function PositionBlock({ block, onChange }) {
+  const { t } = usePrefs();
   return (
     <div className="prog-block kind-position">
       <header>
@@ -418,7 +445,7 @@ export function PositionBlock({ block, onChange }) {
       <input
         value={block.payload.value || ""}
         onChange={(event) => onChange({ ...block, payload: { value: event.target.value } })}
-        placeholder="กรอกจุด เช่น A-12 / P01"
+        placeholder={t("block.pointPh")}
       />
     </div>
   );
@@ -552,6 +579,7 @@ function IoChip({ item, value, onCycle }) {
 }
 
 export function IoBlock({ block, onChange, hideRemove = false, title = "IOT IO", inputOnly = false }) {
+  const { t } = usePrefs();
   const payload = { ...emptyIoState(), ...(block.payload || {}) };
   const [adding, setAdding] = useState(false);
   const [devices, setDevices] = useState([]);
@@ -685,7 +713,7 @@ export function IoBlock({ block, onChange, hideRemove = false, title = "IOT IO",
         onMouseDown={(event) => event.stopPropagation()}
         onChange={(event) => selectDevice(event.target.value)}
       >
-        <option value="">เลือกอุปกรณ์ (name · ip)</option>
+        <option value="">{t("block.pickDevice")}</option>
         {payload.deviceId && !devices.some((device) => device.id === payload.deviceId) ? (
           <option value={payload.deviceId}>
             {payload.deviceName || payload.deviceId} · {payload.deviceIp}
@@ -708,7 +736,7 @@ export function IoBlock({ block, onChange, hideRemove = false, title = "IOT IO",
           onMouseDown={(event) => event.stopPropagation()}
           onChange={(event) => setSide(event.target.value)}
         >
-          <option value="">เลือก INPUT / OUTPUT</option>
+          <option value="">{t("block.pickSide")}</option>
           <option value="inputs">INPUT</option>
           <option value="outputs">OUTPUT</option>
         </select>
@@ -717,16 +745,16 @@ export function IoBlock({ block, onChange, hideRemove = false, title = "IOT IO",
       {payload.deviceId && side ? (
         <div className="io-col">
           <h4>{side === "outputs" ? "OUTPUT" : "INPUT"}</h4>
-          {!ioReady ? <p className="io-device-hint">กำลังโหลดชื่อ IO...</p> : null}
+          {!ioReady ? <p className="io-device-hint">{t("block.loadingIo")}</p> : null}
           {ioReady && visible.length === 0 ? (
-            <p className="io-device-hint">ยังไม่มี {side === "outputs" ? "output" : "input"} ของอุปกรณ์นี้</p>
+            <p className="io-device-hint">{t("block.noSide", { side: side === "outputs" ? "output" : "input" })}</p>
           ) : null}
           {visible.map((item) => (
             <IoChip key={item.id} item={item} value={values[item.id]} onCycle={cycle} />
           ))}
           {chosen.length > 0 && !adding ? (
             <button className="io-add" type="button" onClick={() => setAdding(true)}>
-              เลือก IO อื่น
+              {t("block.pickOtherIo")}
             </button>
           ) : null}
         </div>
@@ -740,6 +768,7 @@ export function BlockView({ block, onChange }) {
   if (block.kind === "task") return <TaskBlock block={block} onChange={onChange} />;
   if (block.kind === "set") return <SetBlock block={block} onChange={onChange} />;
   if (block.kind === "wait") return <WaitBlock block={block} onChange={onChange} />;
+  if (block.kind === "condition") return <ConditionBlock block={block} onChange={onChange} />;
   if (block.kind === "count") return <CountBlock block={block} onChange={onChange} />;
   if (block.kind === "wordlamp") return <WordLampBlock block={block} onChange={onChange} />;
   if (block.kind === "position") return <PositionBlock block={block} onChange={onChange} />;

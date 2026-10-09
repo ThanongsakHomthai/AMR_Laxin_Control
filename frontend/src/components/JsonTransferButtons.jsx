@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
-import exportIcon from "@/assets/icons/download.png";
-import importIcon from "@/assets/icons/upload.png";
+import exportIcon from "@/assets/icons/download.svg";
+import importIcon from "@/assets/icons/upload.svg";
+import { ToolbarIcon } from "@/components/ToolbarIcon.jsx";
 import { downloadJson, readJsonFile, stampFilename } from "@/utils/jsonTransfer.js";
 import { usePrefs } from "@/hooks/usePrefs.js"; 
 
@@ -65,7 +66,7 @@ export function JsonTransferButtons({
         disabled={disabled || busy}
         onClick={exportNow}
       >
-        <img src={exportIcon} alt="" />
+        <ToolbarIcon src={exportIcon} />
         {t("common.export")}
       </button>
       <button
@@ -74,7 +75,7 @@ export function JsonTransferButtons({
         disabled={disabled || importDisabled || busy}
         onClick={() => inputRef.current?.click()}
       >
-        <img src={importIcon} alt="" />
+        <ToolbarIcon src={importIcon} />
         {t("common.import")}
       </button>
       <input

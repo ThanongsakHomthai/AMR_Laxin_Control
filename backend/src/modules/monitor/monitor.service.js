@@ -1,6 +1,7 @@
 import { createJsonStore } from "../../store/jsonStore.js";
+import { createGate } from "../../store/asyncGate.js";
 import fs from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -11,6 +12,21 @@ import { listStatus as listHeartbeat } from "../heartbeat/heartbeat.service.js";
 import { getMonitorMapId } from "../settings/settings.service.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const withMonitorLock = createGate();
+let monitorLockDepth = 0;
+
+function lockMonitor(fn) {
+  if (monitorLockDepth > 0) return fn();
+  return withMonitorLock(async () => {
+    monitorLockDepth += 1;
+    try {
+      return await fn();
+    } finally {
+      monitorLockDepth -= 1;
+    }
+  });
+}
+
 const store = createJsonStore(path.resolve(__dirname, "../../../data/monitor.json"), {
   widgets: [],
   running: false,
@@ -146,6 +162,81 @@ export async function saveUploadedImage({ mime, data } = {}) {
   const filename = `${randomUUID()}${ext}`;
   await writeFile(path.join(IMAGE_DIR, filename), buf);
   return { url: `/api/monitor/images/${filename}` };
+}
+
+export async function listUploadedImages() {
+  let names = [];
+  try {
+    names = await readdir(IMAGE_DIR);
+  } catch (err) {
+    if (err?.code === "ENOENT") return [];
+    throw err;
+  }
+  const nameByUrl = new Map();
+  for (const widget of readMonitorState().widgets) {
+    const src = String(widget?.imageSrc || "");
+    const label = String(widget?.imageName || "").trim();
+    if (src.startsWith("/api/monitor/images/") && label && !nameByUrl.has(src)) {
+      nameByUrl.set(src, label);
+    }
+  }
+  const images = [];
+  for (const name of names) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(name)) continue;
+    const ext = path.extname(name).toLowerCase();
+    if (!IMAGE_MIME[ext]) continue;
+    const full = path.resolve(IMAGE_DIR, name);
+    if (!full.startsWith(IMAGE_DIR + path.sep)) continue;
+    let info;
+    try {
+      info = await stat(full);
+    } catch {
+      continue;
+    }
+    if (!info.isFile()) continue;
+    const url = `/api/monitor/images/${name}`;
+    images.push({
+      url,
+      name: nameByUrl.get(url) || name,
+      updatedAt: info.mtime.toISOString(),
+    });
+  }
+  images.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+  return images;
+}
+
+function stripImageUrl(widget, url) {
+  if (!widget || typeof widget !== "object") return widget;
+  const next = { ...widget };
+  if (next.imageSrc === url) {
+    next.imageSrc = "";
+    if ("imageName" in next) next.imageName = "";
+  }
+  if (Array.isArray(next.pictureMap)) {
+    next.pictureMap = next.pictureMap.map((row) =>
+      row && row.imageSrc === url ? { ...row, imageSrc: "" } : row
+    );
+  }
+  return next;
+}
+
+export function deleteUploadedImage(filename) {
+  return lockMonitor(() => deleteUploadedImageNow(filename));
+}
+
+async function deleteUploadedImageNow(filename) {
+  const found = getUploadedImage(filename);
+  if (!found) {
+    const err = new Error("ไม่พบรูป");
+    err.status = 404;
+    throw err;
+  }
+  await unlink(found.path);
+  const url = `/api/monitor/images/${path.basename(found.path)}`;
+  const data = store.read() || {};
+  const widgets = Array.isArray(data.widgets) ? data.widgets.map((widget) => stripImageUrl(widget, url)) : [];
+  store.write({ ...data, widgets });
+  return { ok: true, url };
 }
 
 export function getUploadedImage(filename) {
@@ -333,6 +424,12 @@ function sanitizeRotation(value) {
   return next;
 }
 
+function sanitizeDateFormat(value) {
+  const id = String(value || "").trim();
+  const allowed = new Set(["stack", "hms", "hm", "dmy", "dmy4", "hm_dmy", "hms_dmy", "dmy_hm", "dmy_hms", "hms_dmy4"]);
+  return allowed.has(id) ? id : "stack";
+}
+
 function sanitizeRadius(kind, value) {
   const radius = Number(value);
   if (Number.isFinite(radius) && radius >= 0) return Math.min(80, Math.round(radius));
@@ -433,7 +530,14 @@ function sanitizeWidget(item) {
     h: Number.isFinite(h) && h > 0 ? h : 32,
     text: String(item?.text ?? "").slice(0, 200),
     imageSrc:
-      kind === "image" || kind === "button" ? sanitizeImageSrc(item?.imageSrc ?? item?.image_src) : "",
+      kind === "image" || kind === "button" || isCommandKind(kind) || isStartStopKind(kind)
+        ? sanitizeImageSrc(item?.imageSrc ?? item?.image_src)
+        : "",
+    imageName:
+      (kind === "button" || isCommandKind(kind) || isStartStopKind(kind)) &&
+      sanitizeImageSrc(item?.imageSrc ?? item?.image_src)
+        ? String(item?.imageName ?? item?.image_name ?? "").trim().slice(0, 180)
+        : "",
     mode,
     delaySec: kind === "button" && mode !== "hidden" ? sanitizeDelaySec(item?.delaySec ?? item?.delay_sec) : 0,
     windowName,
@@ -466,6 +570,7 @@ function sanitizeWidget(item) {
     fillColor: sanitizeColor(item?.fillColor, defaultFillColor(kind)),
     borderColor: sanitizeColor(item?.borderColor, defaultBorderColor(kind)),
     frontColor: sanitizeColor(item?.frontColor ?? item?.textColor, defaultFrontColor(kind)),
+    dateFormat: kind === "datetime" ? sanitizeDateFormat(item?.dateFormat ?? item?.date_format) : "",
     points: sanitizeDrawPoints(kind, item?.points),
     strokeWidth: sanitizeStrokeWidth(kind, item?.strokeWidth ?? item?.stroke_width),
     amrId:
@@ -714,7 +819,11 @@ async function buildOperatorRows(widgets, { includeMap = false } = {}) {
   return { rows, parksOk };
 }
 
-export async function save(input = {}) {
+export function save(input = {}) {
+  return lockMonitor(() => saveNow(input));
+}
+
+async function saveNow(input = {}) {
   const current = readMonitorState();
   const widgets = Array.isArray(input.widgets) ? input.widgets.map(sanitizeWidget).filter(Boolean) : [];
   for (const widget of widgets) {
@@ -743,7 +852,11 @@ function amrAtPosition(widget, amrs) {
   return String(amr.positionName || "").trim().toLowerCase() === want;
 }
 
-export async function setStatus(input = {}) {
+export function setStatus(input = {}) {
+  return lockMonitor(() => setStatusNow(input));
+}
+
+async function setStatusNow(input = {}) {
   const itemId = String(input.item_id || input.id || "").trim();
   const on = input.on === true || input.status === true || String(input.status) === "1";
   if (!itemId) {
@@ -807,7 +920,11 @@ export async function setStatus(input = {}) {
   };
 }
 
-export async function setCount(input = {}) {
+export function setCount(input = {}) {
+  return lockMonitor(() => setCountNow(input));
+}
+
+async function setCountNow(input = {}) {
   const itemId = String(input.item_id || input.id || "").trim();
   const count = sanitizeCount(input.count);
   if (!itemId) {
@@ -919,7 +1036,11 @@ export async function setAutoStatus(input = {}) {
   };
 }
 
-export async function syncRun(running) {
+export function syncRun(running) {
+  return lockMonitor(() => syncRunNow(running));
+}
+
+async function syncRunNow(running) {
   const { rawWidgets, widgets } = readMonitorState();
   if (!running) {
     writeMonitorState(rawWidgets, false);

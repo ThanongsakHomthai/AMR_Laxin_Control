@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import editIcon from "@/assets/icons/edit.png";
-import exitFullscreenIcon from "@/assets/icons/exit-full-screen.png";
-import fullscreenIcon from "@/assets/icons/full-screen.png";
-import lockedIcon from "@/assets/icons/locked.png";
-import playIcon from "@/assets/icons/play.png";
-import saveIcon from "@/assets/icons/save.png";
-import unlockIcon from "@/assets/icons/unlock.png";
+import editIcon from "@/assets/icons/pencil-square.svg";
+import exitFullscreenIcon from "@/assets/icons/fullscreen-exit.svg";
+import fullscreenIcon from "@/assets/icons/fullscreen.svg";
+import lockedIcon from "@/assets/icons/lock-fill.svg";
+import playIcon from "@/assets/icons/play-circle-fill.svg";
+import saveIcon from "@/assets/icons/save.svg";
+import unlockIcon from "@/assets/icons/unlock-fill.svg";
+import { ToolbarIcon } from "@/components/ToolbarIcon.jsx";
 import { MonitorWorkspace } from "@/components/monitor/MonitorWorkspace.jsx";
 import { JsonTransferButtons } from "@/components/JsonTransferButtons.jsx";
 import { getMonitor, saveMonitor, setMonitorStatus, setMonitorCount, syncMonitorRun } from "@/services/monitorService.js";
@@ -18,6 +19,7 @@ import { TRANSFER_KINDS } from "@/utils/jsonTransfer.js";
 export function Monitor() {
   const { t } = usePrefs();
   const pageRef = useRef(null);
+  const statusGen = useRef(new Map());
   const [widgets, setWidgets] = useState([]);
   const [board, setBoard] = useState({ w: 960, h: 640, custom: false, showPointLabels: true });
   const [running, setRunning] = useState(false);
@@ -161,6 +163,7 @@ export function Monitor() {
         (running ? " is-running-monitor" : "")
       }
     >
+      <div className="monitor-toolbar-dock">
       <div className="view-toolbar">
         <div>
           <h1>{t("nav.monitor")}</h1>
@@ -205,23 +208,23 @@ export function Monitor() {
               type="button"
               onClick={() => setLocked(false)}
             >
-              <img src={editIcon} alt="" />
+              <ToolbarIcon src={editIcon} />
               {t("common.edit")}
             </button>
           ) : (
             <button className="btn btn-primary toolbar-icon-btn is-badge" type="button" disabled={busy} onClick={save}>
-              <img src={saveIcon} alt="" />
+              <ToolbarIcon src={saveIcon} />
               {busy ? t("common.saving") : t("common.save")}
             </button>
           )}
           {fullscreen ? (
             <button className="btn btn-ghost toolbar-icon-btn" type="button" onClick={exitFullscreen}>
-              <img src={exitFullscreenIcon} alt="" />
+              <ToolbarIcon src={exitFullscreenIcon} />
               {t("monitor.exitFullscreen")}
             </button>
           ) : (
             <button className="btn btn-ghost toolbar-icon-btn is-badge" type="button" onClick={enterFullscreen}>
-              <img src={fullscreenIcon} alt="" />
+              <ToolbarIcon src={fullscreenIcon} />
               {t("monitor.fullscreen")}
             </button>
           )}
@@ -231,7 +234,7 @@ export function Monitor() {
               type="button"
               onClick={() => setScreenLocked((prev) => !prev)}
             >
-              <img src={screenLocked ? unlockIcon : lockedIcon} alt="" />
+              <ToolbarIcon src={screenLocked ? unlockIcon : lockedIcon} />
               {screenLocked ? t("monitor.unlockScreen") : t("monitor.lockScreen")}
             </button>
           ) : null}
@@ -246,11 +249,12 @@ export function Monitor() {
               disabled={checking}
               onClick={startRun}
             >
-              <img src={playIcon} alt="" />
+              <ToolbarIcon src={playIcon} />
               {checking ? t("monitor.checking") : t("monitor.start")}
             </button>
           ) : null}
         </div>
+      </div>
       </div>
       {running ? (
         <p className={"login-error show" + (error ? "" : " is-ok")}>
@@ -274,10 +278,14 @@ export function Monitor() {
         }}
         onStatus={async (id, on) => {
           if (!running) return;
+          const gen = (statusGen.current.get(id) || 0) + 1;
+          statusGen.current.set(id, gen);
+          const latest = () => statusGen.current.get(id) === gen;
           setError("");
           setWidgets((prev) => prev.map((item) => (item.id === id ? { ...item, on } : item)));
           try {
             const data = await setMonitorStatus(id, on);
+            if (!latest()) return;
             if (data?.wordlamp?.id) {
               setWidgets((prev) =>
                 prev.map((item) =>
@@ -288,7 +296,7 @@ export function Monitor() {
               );
             }
           } catch (err) {
-            if (err.status === 404) return;
+            if (err.status === 404 || !latest()) return;
             setWidgets((prev) => prev.map((item) => (item.id === id ? { ...item, on: !on } : item)));
             setError(err.message);
             throw err;

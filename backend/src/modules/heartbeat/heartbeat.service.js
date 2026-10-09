@@ -2,6 +2,7 @@ import { getPool } from "../../db/mysql.js";
 import { env } from "../../config/env.js";
 import { checkReachable as checkRcs } from "../rcs/rcs.service.js";
 import { getNumberSetting } from "../settings/settings.service.js";
+import { createSingleFlight } from "../../store/asyncGate.js";
 
 export const HEARTBEAT_SOURCES = ["amr", "iot"];
 
@@ -106,7 +107,13 @@ function databaseStatus(online, extra = {}) {
   };
 }
 
-export async function listStatus() {
+const listStatusOnce = createSingleFlight();
+
+export function listStatus() {
+  return listStatusOnce(() => readStatus());
+}
+
+async function readStatus() {
   const now = Date.now();
   const timeoutMs = await getNumberSetting("heartbeat_timeout_ms", 8000).catch(() => 8000);
   let consoles = HEARTBEAT_SOURCES.map((source) => emptyStatus(source, now, timeoutMs));

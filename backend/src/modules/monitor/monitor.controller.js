@@ -60,9 +60,25 @@ export async function syncRun(req, res, next) {
   }
 }
 
+export async function listImages(_req, res, next) {
+  try {
+    res.json({ images: await monitorService.listUploadedImages() });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function uploadImage(req, res, next) {
   try {
     res.json(await monitorService.saveUploadedImage(req.body || {}));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function removeImage(req, res, next) {
+  try {
+    res.json(await monitorService.deleteUploadedImage(req.params.file));
   } catch (err) {
     next(err);
   }

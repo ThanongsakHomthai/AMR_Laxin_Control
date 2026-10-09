@@ -2,6 +2,21 @@ import { buildOrderJson, makeOrderId } from "@aitech/shared";
 import { ensureRunRow, getPool } from "../../db/mysql.js";
 import * as tasksService from "../tasks/tasks.service.js";
 
+function isRetryableLock(err) {
+  const errno = Number(err?.errno);
+  const code = String(err?.code || "");
+  return errno === 1213 || errno === 1205 || code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT";
+}
+
+async function retryLock(fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    if (!isRetryableLock(err)) throw err;
+    return fn();
+  }
+}
+
 const STATUS_RUNNING = "3";
 const STATUS_CANCELLED = "1";
 const HISTORY_ORDER_STATUS = "2";
@@ -84,7 +99,11 @@ async function upsertRunRow(db, payload) {
   return RUN_ROW_ID;
 }
 
-export async function startOrder(taskId) {
+export function startOrder(taskId) {
+  return retryLock(() => startOrderOnce(taskId));
+}
+
+async function startOrderOnce(taskId) {
   const task = tasksService.getById(taskId);
   if (!task) {
     const error = new Error("ไม่พบ Task นี้");
@@ -148,7 +167,11 @@ export async function startOrder(taskId) {
   }
 }
 
-export async function cancelOrder(taskId) {
+export function cancelOrder(taskId) {
+  return retryLock(() => cancelOrderOnce(taskId));
+}
+
+async function cancelOrderOnce(taskId) {
   const db = await getPool();
   const conn = await db.getConnection();
 

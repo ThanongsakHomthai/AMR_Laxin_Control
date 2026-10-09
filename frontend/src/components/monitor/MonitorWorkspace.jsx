@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getMapParks, getMapPoints, getOnlineAmr } from "@/services/mapService.js";
-import { listMonitorPrograms, listMonitorWindows, listMonitorConWindowStatus, setMonitorAutoStatus, uploadMonitorImage, saveMonitorPicture } from "@/services/monitorService.js";
+import { listMonitorPrograms, listMonitorWindows, listMonitorConWindowStatus, setMonitorAutoStatus, listMonitorImages, uploadMonitorImage, deleteMonitorImage } from "@/services/monitorService.js";
 import { listStatusIo } from "@/services/iotService.js";
 import { useSite } from "@/hooks/useSite.js";
 import { startPoll } from "@/utils/poll.js";
@@ -109,6 +109,18 @@ const DEFAULT_TEXT = {
   note: "Note",
 };
 
+function commandLabel(widget, t) {
+  const key = `tool.${widget.kind}`;
+  const text = String(widget.text || "").trim();
+  const known = {
+    pause: ["หยุดรถ", "Pause vehicle"],
+    resume: ["ทำงานต่อ", "Resume"],
+    cancel: ["ยกเลิกงาน", "Cancel"],
+  };
+  if (!text || (known[widget.kind] || []).includes(text)) return t(key);
+  return text;
+}
+
 function isCommandKind(kind) {
   return kind === "pause" || kind === "resume" || kind === "cancel";
 }
@@ -117,8 +129,69 @@ function isStartStopKind(kind) {
   return kind === "startstop";
 }
 
+function usesIconLibrary(kind) {
+  return kind === "button" || kind === "wordlamp" || kind === "image" || isCommandKind(kind) || isStartStopKind(kind);
+}
+
+function IconLibraryFields({ imageSrc, onOpen, onClear, t }) {
+  return (
+    <>
+      <button className="btn btn-ghost mon-icon-library-open" type="button" onClick={onOpen}>
+        {t("mon.pickLibrary")}
+      </button>
+      {imageSrc ? (
+        <div className="mon-button-icon-pick">
+          <img src={imageSrc} alt="" />
+          <button className="btn btn-ghost" type="button" onClick={onClear}>
+            {t("mon.clearIcon")}
+          </button>
+        </div>
+      ) : (
+        <p className="mon-settings-empty">{t("mon.noIcon")}</p>
+      )}
+    </>
+  );
+}
+
 function needsAmrId(kind) {
   return isCommandKind(kind) || kind === "battery" || kind === "amrmonitor";
+}
+
+function amrIdOf(amr) {
+  return String(amr?.id ?? amr?.amrId ?? "").trim();
+}
+
+function amrCatalogOptions(catalog, current) {
+  const options = [];
+  const seen = new Set();
+  for (const amr of Array.isArray(catalog) ? catalog : []) {
+    const id = amrIdOf(amr);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const name = String(amr?.name || amr?.amrName || "").trim();
+    options.push({ id, label: name && name !== id ? `${id} · ${name}` : id });
+  }
+  options.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: "base" }));
+  const keep = String(current || "").trim();
+  if (keep && !seen.has(keep)) options.unshift({ id: keep, label: keep });
+  return options;
+}
+
+function AmrIdSelect({ value, catalog, allowEmpty = false, pickLabel, emptyLabel, onPick }) {
+  const current = String(value || "").trim();
+  const options = amrCatalogOptions(catalog, current);
+  const hasCatalog = (Array.isArray(catalog) ? catalog : []).some((amr) => amrIdOf(amr));
+  const blankLabel = hasCatalog ? pickLabel : emptyLabel;
+  return (
+    <select value={current} onChange={(event) => onPick(event.target.value.trim())}>
+      {allowEmpty || !current ? <option value="">{blankLabel}</option> : null}
+      {options.map((item) => (
+        <option key={item.id} value={item.id}>
+          {item.label}
+        </option>
+      ))}
+    </select>
+  );
 }
 
 const AMR_MONITOR_FIELD_OPTIONS = [
@@ -741,11 +814,13 @@ function createWidget(kind, x, y, widgets = []) {
     h: size.h,
     text: DEFAULT_TEXT[kind] || "",
     imageSrc: "",
+    imageName: "",
     count: kind === "numeric" ? 0 : 0,
     lastOn: false,
     asProgram: false,
     programName: "",
     mode: kind === "button" ? "momentary" : kind === "image" ? "contain" : "",
+    dateFormat: kind === "datetime" ? "stack" : "",
     delaySec: kind === "button" ? 1 : 0,
     windowName: "",
     positionName: "",
@@ -882,6 +957,48 @@ function typicalMag(points) {
   return mags[Math.floor(mags.length / 2)];
 }
 
+function routePointOf(item) {
+  if (!item || typeof item !== "object") return null;
+  const pose = item.pose || item.coordinate || item.position || item;
+  const x = Number(pose.x ?? pose.X ?? item.x ?? item.X ?? item.posX);
+  const y = Number(pose.y ?? pose.Y ?? item.y ?? item.Y ?? item.posY);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x, y };
+}
+
+function collectRoutePoints(raw) {
+  if (raw == null) return [];
+  let data = raw;
+  if (typeof data === "string") {
+    try {
+      data = JSON.parse(data);
+    } catch {
+      return [];
+    }
+  }
+  const found = [];
+  function take(list) {
+    if (!Array.isArray(list)) return false;
+    const points = [];
+    for (const item of list) {
+      const point = routePointOf(item);
+      if (point) points.push(point);
+    }
+    if (!points.length) return false;
+    found.push(...points);
+    return true;
+  }
+  if (take(data)) return found;
+  if (!data || typeof data !== "object") return [];
+  for (const key of ["points", "route", "path", "list", "coordinates", "poses", "vertexes", "nodes", "unFinishRoute"]) {
+    if (take(data[key])) return found;
+  }
+  for (const value of Object.values(data)) {
+    if (take(value)) return found;
+  }
+  return found;
+}
+
 function alignToBoard(point, refPoints) {
   const x = Number(point.x);
   const y = Number(point.y);
@@ -963,12 +1080,35 @@ function pad2(value) {
   return String(value).padStart(2, "0");
 }
 
-function formatClock(date) {
+const DATE_FORMATS = [
+  { id: "stack", label: "hh:mm และ dd/mm/yy", pattern: "HH:mm\ndd/MM/yy" },
+  { id: "hms", label: "hh:mm:ss", pattern: "HH:mm:ss" },
+  { id: "hm", label: "hh:mm", pattern: "HH:mm" },
+  { id: "dmy", label: "dd/mm/yy", pattern: "dd/MM/yy" },
+  { id: "dmy4", label: "dd/mm/yyyy", pattern: "dd/MM/yyyy" },
+  { id: "hm_dmy", label: "hh:mm dd/mm/yy", pattern: "HH:mm dd/MM/yy" },
+  { id: "hms_dmy", label: "hh:mm:ss dd/mm/yy", pattern: "HH:mm:ss dd/MM/yy" },
+  { id: "dmy_hm", label: "dd/mm/yy hh:mm", pattern: "dd/MM/yy HH:mm" },
+  { id: "dmy_hms", label: "dd/mm/yy hh:mm:ss", pattern: "dd/MM/yy HH:mm:ss" },
+  { id: "hms_dmy4", label: "hh:mm:ss dd/mm/yyyy", pattern: "HH:mm:ss dd/MM/yyyy" },
+];
+
+function dateFormatOf(id) {
+  return DATE_FORMATS.find((item) => item.id === id) || DATE_FORMATS[0];
+}
+
+function formatDatePattern(date, pattern) {
   const d = date instanceof Date ? date : new Date();
-  return {
-    time: `${pad2(d.getHours())}:${pad2(d.getMinutes())}`,
-    date: `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${pad2(d.getFullYear() % 100)}`,
+  const map = {
+    yyyy: String(d.getFullYear()),
+    yy: pad2(d.getFullYear() % 100),
+    MM: pad2(d.getMonth() + 1),
+    dd: pad2(d.getDate()),
+    HH: pad2(d.getHours()),
+    mm: pad2(d.getMinutes()),
+    ss: pad2(d.getSeconds()),
   };
+  return String(pattern || "").replace(/yyyy|yy|MM|dd|HH|mm|ss/g, (token) => map[token] || token);
 }
 
 function batteryLevel(value) {
@@ -1008,6 +1148,7 @@ function WidgetBody({
   lockTitle = "",
   lockPop = "",
 }) {
+  const { t } = usePrefs();
   if (widget.kind === "lamp") {
     const on = Boolean(running) && lampIsOn(widget, ioStatus, windows, programs, amrs, conWindowRows);
     const positionBound = isPositionBind(widget);
@@ -1017,7 +1158,7 @@ function WidgetBody({
       : windowBound
         ? `AMR ${widget.amrId || "?"}`
         : [widget.ip, widget.ioCode || widget.ioName].filter(Boolean).join(" · ");
-    const liveLabel = windowBound ? (on ? "3 · ติด" : "1 · ดับ") : on ? "1" : "0";
+    const liveLabel = windowBound ? (on ? t("mon.lampOn") : t("mon.lampOff")) : on ? "1" : "0";
     const fill = widget.fillColor || defaultFillColor(widget.kind);
     const border = widget.borderColor || defaultBorderColor(widget.kind);
     const title = running
@@ -1025,8 +1166,8 @@ function WidgetBody({
         ? `${bound} · ${liveLabel}`
         : liveLabel
       : bound
-        ? `${bound} · รอ run`
-        : "รอ run";
+        ? t("mon.waitBound", { bound })
+        : t("mon.waitRun");
     return (
       <span
         className={"mon-lamp" + (on ? " is-on" : "")}
@@ -1097,7 +1238,7 @@ function WidgetBody({
                 </div>
               ))
             ) : (
-              <div className="mon-amr-monitor-empty">{live ? "ไม่มี window ของ AMR นี้" : "รอ run"}</div>
+              <div className="mon-amr-monitor-empty">{live ? t("mon.noWindowAmr") : t("mon.waitRun")}</div>
             )}
           </div>
         ) : null}
@@ -1120,14 +1261,14 @@ function WidgetBody({
         : windowBound
           ? widget.windowName || "window"
           : [widget.ip, widget.ioCode || widget.ioName].filter(Boolean).join(" · ");
-    const liveLabel = windowBound ? (on ? "3 · ติด" : "1 · ดับ") : on ? "1" : "0";
+    const liveLabel = windowBound ? (on ? t("mon.lampOn") : t("mon.lampOff")) : on ? "1" : "0";
     const title = running
       ? bound
         ? `${bound} · ${liveLabel}`
         : liveLabel
       : bound
-        ? `${bound} · รอ run`
-        : "รอ run";
+        ? t("mon.waitBound", { bound })
+        : t("mon.waitRun");
     const label = isProgramNumeric(widget) ? widget.programName || widget.text : widget.text;
     return (
       <span className={"mon-numeric" + (on ? " is-on" : "")} title={title}>
@@ -1138,7 +1279,7 @@ function WidgetBody({
   }
   if (widget.kind === "image") {
     if (!widget.imageSrc) {
-      return <span className="mon-image-empty">รูปภาพ</span>;
+      return <span className="mon-image-empty">{t("mon.imageEmpty")}</span>;
     }
     return (
       <img
@@ -1154,19 +1295,20 @@ function WidgetBody({
     const busy = commandBusy === widget.id;
     const on = live && autoRunOn(windows);
     const label = live ? (on ? "Stop" : "Start") : widget.text || "Start / Stop";
+    const iconSrc = String(widget.imageSrc || "").trim();
     return (
       <button
-        className={"mon-button" + (on ? " is-stop" : "") + (busy ? " is-busy" : "") + (buttonsLocked ? " is-lock-pop" : "")}
+        className={"mon-button" + (on ? " is-stop" : "") + (busy ? " is-busy" : "") + (iconSrc ? " has-icon" : "") + (buttonsLocked ? " is-lock-pop" : "")}
         type="button"
         disabled={!live || busy || buttonsLocked}
         title={
           buttonsLocked
-            ? lockTitle || "ถูกล็อกชั่วคราว"
+            ? lockTitle || t("mon.lockedTemp")
             : live
               ? on
                 ? "status 3"
                 : "status 1"
-              : "รอ run"
+              : t("mon.waitRun")
         }
         onPointerDown={(event) => {
           if (!live || busy || buttonsLocked) return;
@@ -1174,7 +1316,7 @@ function WidgetBody({
           onCommand?.(widget);
         }}
       >
-        {label}
+        {iconSrc ? <img className="mon-button-icon" src={iconSrc} alt="" draggable={false} /> : label}
         <ButtonLockPop show={buttonsLocked} label={lockPop} />
       </button>
     );
@@ -1182,17 +1324,18 @@ function WidgetBody({
   if (isCommandKind(widget.kind)) {
     const live = Boolean(running);
     const busy = commandBusy === widget.id;
+    const iconSrc = String(widget.imageSrc || "").trim();
     return (
       <button
-        className={"mon-button" + (busy ? " is-on" : "") + (buttonsLocked ? " is-lock-pop" : "")}
+        className={"mon-button" + (busy ? " is-on" : "") + (iconSrc ? " has-icon" : "") + (buttonsLocked ? " is-lock-pop" : "")}
         type="button"
         disabled={!live || busy || buttonsLocked}
         title={
           buttonsLocked
-            ? lockTitle || "ถูกล็อกชั่วคราว"
+            ? lockTitle || t("mon.lockedTemp")
             : live
               ? `AMR ${widget.amrId || "1"}`
-              : "รอ run"
+              : t("mon.waitRun")
         }
         onPointerDown={(event) => {
           if (!live || busy || buttonsLocked) return;
@@ -1200,7 +1343,7 @@ function WidgetBody({
           onCommand?.(widget);
         }}
       >
-        {widget.text || MONITOR_TOOLS.find((item) => item.kind === widget.kind)?.label || widget.kind}
+        {iconSrc ? <img className="mon-button-icon" src={iconSrc} alt="" draggable={false} /> : commandLabel(widget, t)}
         <ButtonLockPop show={buttonsLocked} label={lockPop} />
       </button>
     );
@@ -1224,13 +1367,16 @@ function WidgetBody({
         disabled={!live || buttonsLocked}
         title={
           buttonsLocked
-            ? lockTitle || "ถูกล็อกชั่วคราว"
+            ? lockTitle || t("mon.lockedTemp")
             : hiddenMode
-            ? `${widget.name || "Hidden"} · default ซ่อน / กดแสดง ${Array.isArray(widget.hideIds) ? widget.hideIds.length : 0} node`
+            ? t("mon.hiddenTitle", {
+                name: widget.name || "Hidden",
+                n: Array.isArray(widget.hideIds) ? widget.hideIds.length : 0,
+              })
             : widget.mode === "set"
               ? `${widget.name || "Set"} · ${widget.setValue || "0"}`
               : delayMode
-              ? `${widget.name || "Button"} · ${delaySec} วิ`
+              ? t("mon.buttonDelay", { name: widget.name || "Button", sec: delaySec })
               : widget.name || "Button"
         }
         onPointerDown={(event) => {
@@ -1254,11 +1400,14 @@ function WidgetBody({
     );
   }
   if (widget.kind === "datetime") {
-    const clock = formatClock(now);
+    const format = dateFormatOf(widget.dateFormat);
+    const lines = formatDatePattern(now, format.pattern).split("\n");
+    const single = lines.length === 1 ? lines[0] : "";
+    const sizeClass = !single ? "" : single.length > 12 ? " is-long" : single.length > 8 ? " is-mid" : "";
     return (
-      <span className="mon-datetime">
-        <span className="mon-datetime-time">{clock.time}</span>
-        <span className="mon-datetime-date">{clock.date}</span>
+      <span className={"mon-datetime" + (lines.length === 1 ? " is-single" : "")}>
+        <span className={"mon-datetime-time" + sizeClass}>{lines[0]}</span>
+        {lines[1] ? <span className="mon-datetime-date">{lines[1]}</span> : null}
       </span>
     );
   }
@@ -1270,8 +1419,8 @@ function WidgetBody({
     const title = live
       ? amr
         ? `${amr.name || amr.id} · ${level.text}`
-        : `รอ AMR ${widget.amrId || "1"}`
-      : "รอ run";
+        : t("mon.waitAmr", { id: widget.amrId || "1" })
+      : t("mon.waitRun");
     return (
       <span className={"mon-battery" + (live ? level.tone : "")} title={title}>
         <span className="mon-battery-track" aria-hidden="true">
@@ -1353,14 +1502,22 @@ export function MonitorWorkspace({
   const [parks, setParks] = useState([]);
   const [mapPoints, setMapPoints] = useState([]);
   const [amrs, setAmrs] = useState([]);
+  const [amrCatalog, setAmrCatalog] = useState([]);
   const [mapError, setMapError] = useState("");
   const [amrError, setAmrError] = useState("");
   const [commandBusyId, setCommandBusyId] = useState("");
   const [selectedIds, setSelectedIds] = useState([]);
   const [settingsId, setSettingsId] = useState("");
+  const [settingsDraft, setSettingsDraft] = useState(null);
+  const [settingsTab, setSettingsTab] = useState("tool");
+  const [savedIcons, setSavedIcons] = useState([]);
+  const [iconLibraryOpen, setIconLibraryOpen] = useState(false);
+  const [wordlampLibraryIndex, setWordlampLibraryIndex] = useState(-1);
   const [contextMenu, setContextMenu] = useState(null);
   const [imageBusy, setImageBusy] = useState(false);
+  const [imageBusyLabel, setImageBusyLabel] = useState("");
   const [imageError, setImageError] = useState("");
+  const [pendingLibraryDelete, setPendingLibraryDelete] = useState(null);
   const [ioStatus, setIoStatus] = useState([]);
   const [windows, setWindows] = useState([]);
   const [conWindowRows, setConWindowRows] = useState([]);
@@ -1396,6 +1553,31 @@ export function MonitorWorkspace({
   selectedIdsRef.current = selectedIds;
   onStatusRef.current = onStatus;
   onCountRef.current = onCount;
+  useEffect(() => {
+    setSettingsTab("tool");
+    setIconLibraryOpen(false);
+    setWordlampLibraryIndex(-1);
+  }, [settingsId]);
+
+  useEffect(() => {
+    const widget = widgetsRef.current.find((item) => item.id === settingsId);
+    if (!settingsId || !usesIconLibrary(widget?.kind)) {
+      setSavedIcons([]);
+      return undefined;
+    }
+    let alive = true;
+    listMonitorImages()
+      .then((data) => {
+        if (alive) setSavedIcons(Array.isArray(data?.images) ? data.images : []);
+      })
+      .catch(() => {
+        if (alive) setSavedIcons([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [settingsId]);
+
   const selectedId = selectedIds[0] || "";
   const showPointLabels = board.showPointLabels !== false;
   const hiddenIds = hiddenByButtons(widgets, running);
@@ -1842,31 +2024,36 @@ export function MonitorWorkspace({
     if (!running) {
       setAmrs([]);
       setAmrError("");
-      return undefined;
     }
     let alive = true;
     const stop = startPoll(async () => {
       try {
         const rows = await getOnlineAmr();
         if (!alive) return;
-        setAmrs(Array.isArray(rows) ? rows : []);
-        setAmrError("");
+        const list = Array.isArray(rows) ? rows : [];
+        setAmrCatalog(list);
+        if (running) {
+          setAmrs(list);
+          setAmrError("");
+        }
       } catch (err) {
         if (!alive) return;
-        setAmrError(err.message);
+        if (running) setAmrError(err.message);
       }
-    }, 1000);
+    }, running ? 1000 : 2000);
     return () => {
       alive = false;
       stop();
     };
   }, [running]);
 
+  const clockLive = running || widgets.some((item) => item.kind === "datetime") || settingsDraft?.kind === "datetime";
   useEffect(() => {
-    if (!running) return undefined;
+    if (!clockLive) return undefined;
+    setNow(new Date());
     const clockTimer = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(clockTimer);
-  }, [running]);
+  }, [clockLive]);
 
   const zoomAtPoint = useCallback((nextZoom, clientX, clientY) => {
     const viewport = viewportRef.current;
@@ -2143,7 +2330,7 @@ export function MonitorWorkspace({
       lastClickRef.current = { id: "", at: 0, moved: false };
       dragRef.current = null;
       setSelectedIds([widget.id]);
-      setSettingsId(widget.id);
+      openSettings(widget.id);
       return;
     }
     let nextIds;
@@ -2295,7 +2482,14 @@ export function MonitorWorkspace({
   }
 
   const alignedAmrs = amrs.map((amr) => alignToBoard(amr, mapPoints)).filter(Boolean);
-  const liveBounds = expandBounds(null, [...mapPoints, ...(running ? alignedAmrs : [])]);
+  const routeWorld = running
+    ? alignedAmrs.flatMap((amr) =>
+        collectRoutePoints(amr.unFinishRoute)
+          .map((point) => alignToBoard(point, mapPoints))
+          .filter(Boolean)
+      )
+    : [];
+  const liveBounds = expandBounds(null, [...mapPoints, ...(running ? alignedAmrs : []), ...routeWorld]);
   const autoBoard = boardSizeForBounds(liveBounds, board);
   const mapW = board.custom ? board.w : autoBoard.w;
   const mapH = board.custom ? board.h : autoBoard.h;
@@ -2308,12 +2502,31 @@ export function MonitorWorkspace({
     const screen = toScreenFromBounds(liveBounds, amr.x, amr.y, mapW, mapH);
     return { ...amr, sx: screen.x, sy: screen.y };
   });
+  const boardRoutes = running
+    ? boardAmrs
+        .map((amr) => {
+          const points = collectRoutePoints(amr.unFinishRoute)
+            .map((point) => alignToBoard(point, mapPoints))
+            .filter(Boolean);
+          if (Number.isFinite(amr.x) && Number.isFinite(amr.y)) {
+            const first = points[0];
+            if (!first || Math.abs(first.x - amr.x) > 0.05 || Math.abs(first.y - amr.y) > 0.05) {
+              points.unshift({ x: amr.x, y: amr.y });
+            }
+          }
+          if (points.length < 2) return null;
+          const d = points
+            .map((point) => toScreenFromBounds(liveBounds, point.x, point.y, mapW, mapH))
+            .map((point, index) => `${index ? "L" : "M"} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`)
+            .join(" ");
+          return d ? { id: amr.id, d } : null;
+        })
+        .filter(Boolean)
+    : [];
 
-  const settings = widgets.find((item) => item.id === settingsId) || null;
+  const settings = settingsDraft && settingsDraft.id === settingsId ? settingsDraft : null;
   const settingsTool = findMonitorTool(settings?.kind);
   const settingsLabel = settingsTool?.labelKey ? t(settingsTool.labelKey) : settingsTool?.label || "Setting";
-  const lampWindowAmrs =
-    settings?.kind === "lamp" && settings?.mode === "window" ? amrIdsFromRows(conWindowRows) : [];
   const hiddenButtons = (widgets || []).filter((item) => item.kind === "button" && item.mode === "hidden");
   const lampLockedIds = idsLockedByWindowLamps(
     widgets,
@@ -2325,56 +2538,43 @@ export function MonitorWorkspace({
     conWindowRows
   );
 
+  function openSettings(id) {
+    const widget = widgetsRef.current.find((item) => item.id === id);
+    if (!widget) return;
+    setSettingsDraft(structuredClone(widget));
+    setSettingsId(id);
+  }
+
   function patchSettings(patch) {
-    if (!settings) return;
-    onChange(widgets.map((item) => (item.id === settings.id ? { ...item, ...patch } : item)));
+    setSettingsDraft((prev) => (prev ? { ...prev, ...patch } : prev));
   }
 
   function patchPictureRow(index, nextRow) {
-    if (!settings) return;
-    const id = settings.id;
-    onChange(
-      widgetsRef.current.map((item) =>
-        item.id === id
-          ? {
-              ...item,
-              pictureMap: (item.pictureMap || []).map((row, i) => (i === index ? { ...row, ...nextRow } : row)),
-            }
-          : item
-      )
-    );
+    setSettingsDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        pictureMap: (prev.pictureMap || []).map((row, i) => (i === index ? { ...row, ...nextRow } : row)),
+      };
+    });
   }
 
-  async function onPickWordlampImage(index, row, file) {
-    if (!file) return;
-    const prevSrc = row.imageSrc || "";
-    const localUrl = URL.createObjectURL(file);
-    setImageBusy(true);
-    setImageError("");
-    patchPictureRow(index, { imageSrc: localUrl });
-    try {
-      const data = await uploadMonitorImage(file);
-      const imageSrc = data.url || localUrl;
-      patchPictureRow(index, { imageSrc });
-      if (imageSrc !== localUrl) URL.revokeObjectURL(localUrl);
-      await saveMonitorPicture({
-        statusCode: row.code,
-        name: row.name || row.code,
-        imageUrl: data.url || "",
-      }).catch(() => null);
-    } catch (err) {
-      URL.revokeObjectURL(localUrl);
-      patchPictureRow(index, { imageSrc: prevSrc });
-      setImageError(err.message || t("tool.imageFail"));
-    } finally {
-      setImageBusy(false);
+  function saveSettings() {
+    if (settingsDraft) {
+      onChange(widgets.map((item) => (item.id === settingsDraft.id ? settingsDraft : item)));
     }
+    closeSettings();
   }
 
   function closeSettings() {
     setSettingsId("");
+    setSettingsDraft(null);
+    setIconLibraryOpen(false);
+    setWordlampLibraryIndex(-1);
     setImageBusy(false);
+    setImageBusyLabel("");
     setImageError("");
+    setPendingLibraryDelete(null);
   }
 
   async function onPickMonitorImage(event) {
@@ -2382,14 +2582,62 @@ export function MonitorWorkspace({
     event.target.value = "";
     if (!file || !settings) return;
     setImageBusy(true);
+    setImageBusyLabel(t("tool.imageUploading"));
     setImageError("");
     try {
       const data = await uploadMonitorImage(file);
       patchSettings({ imageSrc: data.url || "" });
+      if (settings.kind === "image") {
+        const listed = await listMonitorImages().catch(() => null);
+        if (listed) setSavedIcons(Array.isArray(listed.images) ? listed.images : []);
+      }
     } catch (err) {
       setImageError(err.message || t("tool.imageFail"));
     } finally {
       setImageBusy(false);
+      setImageBusyLabel("");
+    }
+  }
+
+  function stripLibraryImage(widget, url) {
+    if (!widget) return widget;
+    let next = widget;
+    if (next.imageSrc === url) next = { ...next, imageSrc: "", imageName: "" };
+    if (Array.isArray(next.pictureMap) && next.pictureMap.some((row) => row?.imageSrc === url)) {
+      next = {
+        ...next,
+        pictureMap: next.pictureMap.map((row) => (row?.imageSrc === url ? { ...row, imageSrc: "" } : row)),
+      };
+    }
+    return next;
+  }
+
+  function askRemoveLibraryImage(item) {
+    const url = String(item?.url || "");
+    if (!url || imageBusy) return;
+    setImageError("");
+    setPendingLibraryDelete(item);
+  }
+
+  async function confirmRemoveLibraryImage() {
+    const item = pendingLibraryDelete;
+    const url = String(item?.url || "");
+    const filename = url.split("/").filter(Boolean).pop();
+    if (!filename || imageBusy) return;
+    setImageBusy(true);
+    setImageBusyLabel(t("mon.deletingImage"));
+    setImageError("");
+    try {
+      await deleteMonitorImage(filename);
+      setSavedIcons((prev) => prev.filter((row) => row.url !== url));
+      onChange(widgetsRef.current.map((widget) => stripLibraryImage(widget, url)));
+      setSettingsDraft((prev) => (prev ? stripLibraryImage(prev, url) : prev));
+      setPendingLibraryDelete(null);
+    } catch (err) {
+      setImageError(err.message || t("mon.deleteImageFail"));
+    } finally {
+      setImageBusy(false);
+      setImageBusyLabel("");
     }
   }
 
@@ -2682,7 +2930,7 @@ export function MonitorWorkspace({
               <button
                 className={"btn btn-ghost canvas-btn" + (showPointLabels ? " is-active" : "")}
                 type="button"
-                title="แสดง/ซ่อนชื่อจุดบนแผนที่"
+                title={t("mon.togglePoints")}
                 onClick={() =>
                   onBoardChange?.(
                     clampBoard({
@@ -2704,14 +2952,14 @@ export function MonitorWorkspace({
           {running
             ? amrError
               ? `AMR: ${amrError}`
-              : `Run · รถ ${boardAmrs.length} · จุด ${mapPoints.length} · จอด ${parks.length} · อัปเดตทุก 1 วิ`
+              : t("mon.runStats", { amrs: boardAmrs.length, points: mapPoints.length, parks: parks.length })
             : mapError
-              ? `แผนที่: ${mapError}`
+              ? t("mon.mapError", { error: mapError })
               : locked
-                ? "กดแก้ไขเพื่อจัดเครื่องมือ · แผนที่ขยายตามพิกัดจาก RCS · กดเริ่ม run เพื่อเชื่อมรถ"
+                ? "Click Edit to arrange tools."
                 : drawTool
                   ? t("mon.drawHint")
-                  : "คลิกเลือก · Shift เลือกหลาย · Front/Back · Align · Ctrl+C/V/X · ลูกศรขยับ · ดับเบิลคลิกตั้งค่า"}
+                  : "Design your monitor layout"}
         </div>
         <div
           className="canvas-surface"
@@ -2726,12 +2974,19 @@ export function MonitorWorkspace({
                 key={point.key}
                 className={"mon-park" + (point.isPark ? "" : " is-vertex")}
                 style={{ left: point.sx, top: point.sy }}
-                title={`${point.code || "จุด"} (${point.x}, ${point.y})`}
+                title={`${point.code || t("mon.point")} (${point.x}, ${point.y})`}
               >
                 <span className="mon-park-dot" />
                 {showPointLabels && point.code ? <span className="mon-park-code">{point.code}</span> : null}
               </div>
             ))}
+            {running && boardRoutes.length ? (
+              <svg className="mon-route-layer" width={mapW} height={mapH} aria-hidden="true">
+                {boardRoutes.map((route) => (
+                  <path key={route.id} className="mon-route-line" d={route.d} />
+                ))}
+              </svg>
+            ) : null}
             {running
               ? boardAmrs.map((amr) => (
                     <div
@@ -2779,7 +3034,7 @@ export function MonitorWorkspace({
                   ...widgetFrameStyle(liveStartStopFrame(widget, running, windows), theme),
                   ...(isRevealing ? { "--mon-reveal-ms": `${HIDDEN_REVEAL_MS}ms` } : {}),
                 }}
-                title={isRevealing ? "กำลังแสดง · รอ 2 วิ" : undefined}
+                title={isRevealing ? t("mon.lockWait") : undefined}
                 onPointerDown={(event) => {
                   if (isRevealing) {
                     event.preventDefault();
@@ -2790,7 +3045,7 @@ export function MonitorWorkspace({
                 }}
                 onContextMenu={(event) => openWidgetMenu(event, widget)}
                 onDoubleClick={() => {
-                  if (canEdit) setSettingsId(widget.id);
+                  if (canEdit) openSettings(widget.id);
                 }}
               >
                 <div className={"mon-widget-reveal" + (isRevealing ? " is-playing" : "")}>
@@ -2852,19 +3107,51 @@ export function MonitorWorkspace({
         </div>
       </section>
       {settings && canEdit ? (
-        <div className="confirm-overlay" onClick={closeSettings}>
+        <div className="confirm-overlay" onDoubleClick={closeSettings}>
           <div
             className="confirm-dialog mon-settings-dialog"
             onClick={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
           >
-            <h3>ตั้งค่า · {settingsLabel}</h3>
-            <p>ปรับค่าเครื่องมือที่เลือก</p>
-            <div className="mon-props mon-settings-body">
-              {settings.kind === "lamp" || settings.kind === "numeric" ? (
+            <h3>{t("mon.settingsTitle", { label: settingsLabel })}</h3>
+            <div className="mon-settings-tabs" role="tablist" aria-label={t("mon.settingsTabs")}>
+              <button
+                type="button"
+                role="tab"
+                id="mon-settings-tab-tool"
+                aria-selected={settingsTab === "tool"}
+                aria-controls="mon-settings-panel"
+                className={"mon-settings-tab" + (settingsTab === "tool" ? " is-on" : "")}
+                onClick={() => setSettingsTab("tool")}
+              >
+                <span className="mon-settings-tab-kicker"></span>
+                {t("mon.settingsTool")}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="mon-settings-tab-shape"
+                aria-selected={settingsTab === "shape"}
+                aria-controls="mon-settings-panel"
+                className={"mon-settings-tab" + (settingsTab === "shape" ? " is-on" : "")}
+                onClick={() => setSettingsTab("shape")}
+              >
+                <span className="mon-settings-tab-kicker"></span>
+                {t("mon.shapeEditor")}
+              </button>
+            </div>
+            <div
+              className="mon-props mon-settings-body"
+              id="mon-settings-panel"
+              role="tabpanel"
+              aria-labelledby={settingsTab === "shape" ? "mon-settings-tab-shape" : "mon-settings-tab-tool"}
+            >
+              {settingsTab === "tool" ? (
+              settings.kind === "lamp" || settings.kind === "numeric" ? (
                 <>
                   <label className="mon-prop">
-                    <span>แหล่งข้อมูล</span>
+                    <span>{t("mon.dataSource")}</span>
                     <select
                       value={
                         isProgramNumeric(settings)
@@ -2974,29 +3261,21 @@ export function MonitorWorkspace({
                       {settings.kind === "lamp" ? (
                         <label className="mon-prop">
                           <span>{t("field.amr")}</span>
-                          <input
-                            list={`mon-lamp-amr-${settings.id}`}
+                          <AmrIdSelect
                             value={settings.amrId || ""}
-                            onChange={(event) => {
-                              const amrId = event.target.value.trim();
+                            catalog={amrCatalog}
+                            allowEmpty
+                            pickLabel={t("mon.pickAmr")}
+                            emptyLabel={t("mon.noAmr")}
+                            onPick={(amrId) =>
                               patchSettings({
                                 amrId,
                                 name: amrId,
                                 windowName: "",
                                 on: lampOnFromAmrStatus({ amrId }, conWindowRows),
-                              });
-                            }}
-                            placeholder={
-                              lampWindowAmrs.length
-                                ? "เลือกหรือพิมพ์ amr_id"
-                                : "พิมพ์ amr_id จาก con_window_status"
+                              })
                             }
                           />
-                          <datalist id={`mon-lamp-amr-${settings.id}`}>
-                            {lampWindowAmrs.map((amrId) => (
-                              <option key={amrId} value={amrId} />
-                            ))}
-                          </datalist>
                         </label>
                       ) : (
                         <label className="mon-prop">
@@ -3015,7 +3294,7 @@ export function MonitorWorkspace({
                             }}
                           >
                             <option value="">
-                              {windows.length ? "เลือก window" : "ยังไม่มี window"}
+                              {windows.length ? t("mon.pickWindow") : t("mon.noWindow")}
                             </option>
                             {(settings.windowName && !windows.some((row) => row.window_name === settings.windowName)
                               ? [{ window_name: settings.windowName, status: "" }, ...windows]
@@ -3038,7 +3317,7 @@ export function MonitorWorkspace({
                             onChange={(event) => patchSettings({ hiddenButtonId: event.target.value })}
                           >
                             <option value="">
-                              {hiddenButtons.length ? "ไม่ผูกปุ่ม hidden" : "ยังไม่มี button hidden"}
+                              {hiddenButtons.length ? t("mon.noHiddenBind") : t("mon.noHiddenButton")}
                             </option>
                             {hiddenButtons.map((btn) => (
                               <option key={btn.id} value={btn.id}>
@@ -3051,7 +3330,7 @@ export function MonitorWorkspace({
                             ) : null}
                           </select>
                           <p className="mon-settings-empty">
-                            lamp ติด จะล็อกปุ่มทั้งหมดที่อยู่ใน hidden button นี้ จนกว่า lamp จะดับ
+                            {t("mon.lampLockHint")}
                           </p>
                         </label>
                       ) : null}
@@ -3060,11 +3339,12 @@ export function MonitorWorkspace({
                     <>
                       <label className="mon-prop">
                         <span>{t("field.amr")}</span>
-                        <input
+                        <AmrIdSelect
                           value={settings.amrId || "1"}
-                          onChange={(event) =>
-                            patchSettings({ amrId: event.target.value.trim() || "1" })
-                          }
+                          catalog={amrCatalog}
+                          pickLabel={t("mon.pickAmr")}
+                          emptyLabel={t("mon.noAmr")}
+                          onPick={(amrId) => patchSettings({ amrId: amrId || "1" })}
                         />
                       </label>
                       <label className="mon-prop">
@@ -3081,7 +3361,7 @@ export function MonitorWorkspace({
                               on: false,
                             });
                           }}
-                          placeholder="เลือก Position on map"
+                          placeholder={t("mon.pickPosition")}
                         />
                         <datalist id={`mon-pos-${settings.id}`}>
                           {[
@@ -3115,7 +3395,7 @@ export function MonitorWorkspace({
                         });
                       }}
                     >
-                      <option value="">{uniqueIps(ioStatus).length ? "เลือก IP" : "ยังไม่มีข้อมูล IO"}</option>
+                      <option value="">{uniqueIps(ioStatus).length ? t("mon.pickIp") : t("mon.noIoData")}</option>
                       {(settings.ip && !uniqueIps(ioStatus).includes(settings.ip)
                         ? [settings.ip, ...uniqueIps(ioStatus)]
                         : uniqueIps(ioStatus)
@@ -3127,7 +3407,7 @@ export function MonitorWorkspace({
                     </select>
                   </label>
                   <label className="mon-prop">
-                    <span>IO (io_code · name)</span>
+                    <span>Input/Output</span>
                     <select
                       value={settings.ioCode || ""}
                       disabled={!settings.ip}
@@ -3145,9 +3425,9 @@ export function MonitorWorkspace({
                       <option value="">
                         {settings.ip
                           ? iosForIp(ioStatus, settings.ip).length
-                            ? "เลือก io_code / name"
-                            : "IP นี้ยังไม่มี IO"
-                          : "เลือก IP ก่อน"}
+                            ? t("mon.pickIo")
+                            : t("mon.ipNoIo")
+                          : t("mon.pickIpFirst")}
                       </option>
                       {(settings.ioCode &&
                       !iosForIp(ioStatus, settings.ip).some((row) => row.ioCode === settings.ioCode)
@@ -3217,11 +3497,11 @@ export function MonitorWorkspace({
                     <input
                       value={settings.text}
                       onChange={(event) => patchSettings({ text: event.target.value })}
-                      placeholder="ข้อความบนปุ่ม"
+                      placeholder={t("mon.buttonTextPh")}
                     />
                   </label>
                   <label className="mon-prop">
-                    <span>ประเภทปุ่ม</span>
+                    <span>{t("mon.buttonType")}</span>
                     <select
                       value={
                         settings.mode === "latch"
@@ -3251,7 +3531,7 @@ export function MonitorWorkspace({
                   {settings.mode === "hidden" ? (
                     <>
                       <label className="mon-prop">
-                        <span>เลือก node</span>
+                        <span>{t("mon.pickNodes")}</span>
                         <select
                           multiple
                           size={Math.min(8, Math.max(3, widgets.length))}
@@ -3274,7 +3554,7 @@ export function MonitorWorkspace({
                             ))}
                         </select>
                       </label>
-                      <p className="mon-settings-empty">ซ่อนเมื่ออยู่ใน Run mode</p>
+                      <p className="mon-settings-empty">{t("mon.hideRun")}</p>
                     </>
                   ) : settings.mode === "set" ? (
                     <>
@@ -3320,12 +3600,12 @@ export function MonitorWorkspace({
                         ) : null}
                       </label>
                       <p className="mon-settings-empty">
-                        ตอนปุ่มออน จะโยน value ไปที่ status ของ Word lamp ที่เลือกโดยตรง
+                        {t("mon.setWordHint")}
                       </p>
                     </>
                   ) : settings.mode !== "latch" ? (
                     <label className="mon-prop">
-                      <span>Delay time · {Math.max(1, Math.round(Number(settings.delaySec) || 1))} วินาที</span>
+                      <span>{t("mon.delayTime", { sec: Math.max(1, Math.round(Number(settings.delaySec) || 1)) })}</span>
                       <div className="mon-delay-row">
                         <input
                           type="range"
@@ -3349,7 +3629,7 @@ export function MonitorWorkspace({
                     </label>
                   ) : null}
                   <label className="mon-prop mon-prop-check">
-                    <span>เช็ค lift ก่อนออน</span>
+                    <span>{t("mon.checkLift")}</span>
                     <input
                       type="checkbox"
                       checked={Boolean(settings.checkLift)}
@@ -3369,15 +3649,18 @@ export function MonitorWorkspace({
                   {settings.checkLift ? (
                     <label className="mon-prop">
                       <span>{t("field.amr")}</span>
-                      <input
+                      <AmrIdSelect
                         value={settings.amrId || "1"}
-                        onChange={(event) => patchSettings({ amrId: event.target.value.trim() || "1" })}
+                        catalog={amrCatalog}
+                        pickLabel={t("mon.pickAmr")}
+                        emptyLabel={t("mon.noAmr")}
+                        onPick={(amrId) => patchSettings({ amrId: amrId || "1" })}
                       />
                     </label>
                   ) : null}
                   {settings.checkLift ? (
                     <label className="mon-prop">
-                      <span>เช็คสถานะ</span>
+                      <span>{t("mon.checkStatus")}</span>
                       <select
                         value={settings.checkLiftStatus === "FULL" ? "FULL" : "EMPTY"}
                         onChange={(event) =>
@@ -3393,38 +3676,16 @@ export function MonitorWorkspace({
                   ) : null}
                   {settings.checkLift ? (
                     <p className="mon-settings-empty">
-                      ตอนกดออนของ AMR นี้ ถ้าเป็น{" "}
-                      {settings.checkLiftStatus === "FULL" ? "FULL" : "EMPTY"} จะไม่อนุญาตให้ออน
+                      {t("mon.checkLiftHint", { status: settings.checkLiftStatus === "FULL" ? "FULL" : "EMPTY" })}
                     </p>
                   ) : null}
-                  <label className="mon-prop">
-                    <span>แทรก icon file</span>
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp,image/gif"
-                      disabled={imageBusy}
-                      onChange={onPickMonitorImage}
-                    />
-                  </label>
-                  <label className="mon-prop">
-                    <span>แทรก Icon URL</span>
-                    <input
-                      value={settings.imageSrc || ""}
-                      onChange={(event) => patchSettings({ imageSrc: event.target.value.trim() })}
-                      placeholder="ว่าง = ใช้ข้อความ"
-                    />
-                  </label>
-                  {settings.imageSrc ? (
-                    <button
-                      className="btn btn-ghost"
-                      type="button"
-                      onClick={() => patchSettings({ imageSrc: "" })}
-                    >
-                      ลบ icon ใช้ข้อความ
-                    </button>
-                  ) : null}
-                  {imageBusy ? <p className="mon-settings-empty">{t("tool.imageUploading")}</p> : null}
-                  {imageError ? <p className="mon-settings-empty">{imageError}</p> : null}
+                  <p className="mon-settings-empty">{t("mon.useIcon")}</p>
+                  <IconLibraryFields
+                    imageSrc={settings.imageSrc}
+                    onOpen={() => setIconLibraryOpen(true)}
+                    onClear={() => patchSettings({ imageSrc: "", imageName: "" })}
+                    t={t}
+                  />
                 </>
               ) : settings.kind === "image" ? (
                 <>
@@ -3437,14 +3698,27 @@ export function MonitorWorkspace({
                       onChange={onPickMonitorImage}
                     />
                   </label>
-                  <label className="mon-prop">
-                    <span>{t("tool.imageUrl")}</span>
-                    <input
-                      value={settings.imageSrc || ""}
-                      onChange={(event) => patchSettings({ imageSrc: event.target.value.trim() })}
-                      placeholder="https://..."
-                    />
-                  </label>
+                  <button
+                    className="btn btn-ghost mon-icon-library-open"
+                    type="button"
+                    onClick={() => setIconLibraryOpen(true)}
+                  >
+                    {t("mon.pickLibrary")}
+                  </button>
+                  {settings.imageSrc ? (
+                    <div className="mon-image-preview">
+                      <img src={settings.imageSrc} alt="" />
+                      <button
+                        className="btn btn-ghost"
+                        type="button"
+                        onClick={() => patchSettings({ imageSrc: "" })}
+                      >
+                        {t("common.cancel")}
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="mon-settings-empty">{t("mon.noImagePick")}</p>
+                  )}
                   <label className="mon-prop">
                     <span>{t("tool.imageFit")}</span>
                     <select
@@ -3455,7 +3729,9 @@ export function MonitorWorkspace({
                       <option value="cover">{t("tool.imageCover")}</option>
                     </select>
                   </label>
-                  {imageBusy ? <p className="mon-settings-empty">{t("tool.imageUploading")}</p> : null}
+                  {imageBusy ? (
+                    <p className="mon-settings-empty">{imageBusyLabel || t("tool.imageUploading")}</p>
+                  ) : null}
                   {imageError ? <p className="mon-settings-empty">{imageError}</p> : null}
                 </>
               ) : settings.kind === "wordlamp" ? (
@@ -3491,30 +3767,27 @@ export function MonitorWorkspace({
                               })
                             }
                           >
-                            ลบ
+                            {t("common.delete")}
                           </button>
                         </div>
                       </label>
-                      <label className={"mon-prop mon-picture-image" + (row.imageSrc ? " has-image" : "")}>
-                        <span>รูปภาพ</span>
-                        <span className={"mon-picture-thumb" + (row.imageSrc ? " has-image" : "") + (imageBusy ? " is-busy" : "")}>
+                      <div className="mon-prop mon-picture-image">
+                        <span>{t("mon.picture")}</span>
+                        <button
+                          className={"mon-picture-thumb" + (row.imageSrc ? " has-image" : "")}
+                          type="button"
+                          onClick={() => {
+                            setWordlampLibraryIndex(index);
+                            setIconLibraryOpen(true);
+                          }}
+                        >
                           {row.imageSrc ? (
-                            <img className="mon-picture-preview" src={row.imageSrc} alt={row.code || ""} />
+                            <img className="mon-picture-preview" src={row.imageSrc} alt="" />
                           ) : (
                             <span className="mon-picture-add" aria-hidden="true">+</span>
                           )}
-                          <input
-                            type="file"
-                            accept="image/png,image/jpeg,image/webp,image/gif"
-                            disabled={imageBusy}
-                            onChange={(event) => {
-                              const file = event.target.files?.[0];
-                              event.target.value = "";
-                              onPickWordlampImage(index, row, file);
-                            }}
-                          />
-                        </span>
-                      </label>
+                        </button>
+                      </div>
                     </div>
                   ))}
                   <button
@@ -3532,7 +3805,7 @@ export function MonitorWorkspace({
                       });
                     }}
                   >
-                    เพิ่มค่า status
+                    {t("mon.addStatus")}
                   </button>
                   {imageBusy ? <p className="mon-settings-empty">{t("tool.imageUploading")}</p> : null}
                   {imageError ? <p className="mon-settings-empty">{imageError}</p> : null}
@@ -3549,13 +3822,16 @@ export function MonitorWorkspace({
                   </label>
                   <label className="mon-prop">
                     <span>{t("field.amr")}</span>
-                    <input
+                    <AmrIdSelect
                       value={settings.amrId || "1"}
-                      onChange={(event) => patchSettings({ amrId: event.target.value.trim() || "1" })}
+                      catalog={amrCatalog}
+                      pickLabel={t("mon.pickAmr")}
+                      emptyLabel={t("mon.noAmr")}
+                      onPick={(amrId) => patchSettings({ amrId: amrId || "1" })}
                     />
                   </label>
                   <label className="mon-prop">
-                    <span>Fields จาก amr_raw_data</span>
+                    <span>{t("mon.pickFields")}</span>
                     <select
                       multiple
                       size={6}
@@ -3573,7 +3849,7 @@ export function MonitorWorkspace({
                     </select>
                   </label>
                   <label className="mon-prop mon-prop-check">
-                    <span>แสดง window status (con_window_status)</span>
+                    <span>{t("mon.showWindowStatus")}</span>
                     <input
                       type="checkbox"
                       checked={settings.showWindowStatus !== false}
@@ -3582,11 +3858,19 @@ export function MonitorWorkspace({
                   </label>
                 </>
               ) : isStartStopKind(settings.kind) ? (
-                <p className="mon-settings-empty">{t("tool.startstopHint")}</p>
-              ) : isCommandKind(settings.kind) || settings.kind === "battery" ? (
+                <>
+                  <p className="mon-settings-empty">{t("tool.startstopHint")}</p>
+                  <IconLibraryFields
+                    imageSrc={settings.imageSrc}
+                    onOpen={() => setIconLibraryOpen(true)}
+                    onClear={() => patchSettings({ imageSrc: "", imageName: "" })}
+                    t={t}
+                  />
+                </>
+              ) : isCommandKind(settings.kind) ? (
                 <>
                   <label className="mon-prop">
-                    <span>{settings.kind === "battery" ? "ข้อความตอนรอ run" : "ข้อความปุ่ม"}</span>
+                    <span>{t("mon.buttonLabel")}</span>
                     <input
                       value={settings.text}
                       onChange={(event) => patchSettings({ text: event.target.value })}
@@ -3594,14 +3878,70 @@ export function MonitorWorkspace({
                   </label>
                   <label className="mon-prop">
                     <span>{t("field.amr")}</span>
-                    <input
+                    <AmrIdSelect
                       value={settings.amrId || "1"}
-                      onChange={(event) => patchSettings({ amrId: event.target.value.trim() || "1" })}
+                      catalog={amrCatalog}
+                      pickLabel={t("mon.pickAmr")}
+                      emptyLabel={t("mon.noAmr")}
+                      onPick={(amrId) => patchSettings({ amrId: amrId || "1" })}
                     />
                   </label>
-                  {settings.kind === "battery" ? (
-                    <p className="mon-settings-empty">ใช้ GET /amr/onlineAmr ชุดเดียวกับไอคอนรถบน mon-board ไม่ยิงซ้ำ</p>
-                  ) : null}
+                  <IconLibraryFields
+                    imageSrc={settings.imageSrc}
+                    onOpen={() => setIconLibraryOpen(true)}
+                    onClear={() => patchSettings({ imageSrc: "", imageName: "" })}
+                    t={t}
+                  />
+                </>
+              ) : settings.kind === "battery" ? (
+                <>
+                  <label className="mon-prop">
+                    <span>{t("mon.textIdle")}</span>
+                    <input
+                      value={settings.text}
+                      onChange={(event) => patchSettings({ text: event.target.value })}
+                    />
+                  </label>
+                  <label className="mon-prop">
+                    <span>{t("field.amr")}</span>
+                    <AmrIdSelect
+                      value={settings.amrId || "1"}
+                      catalog={amrCatalog}
+                      pickLabel={t("mon.pickAmr")}
+                      emptyLabel={t("mon.noAmr")}
+                      onPick={(amrId) => patchSettings({ amrId: amrId || "1" })}
+                    />
+                  </label>
+                  <p className="mon-settings-empty">{t("mon.everySecond")}</p>
+                </>
+              ) : settings.kind === "datetime" ? (
+                <>
+                  <label className="mon-prop">
+                    <span>{t("mon.dateFormat")}</span>
+                    <select
+                      value={dateFormatOf(settings.dateFormat).id}
+                      onChange={(event) => patchSettings({ dateFormat: event.target.value })}
+                    >
+                      {DATE_FORMATS.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.id === "stack" ? t("mon.dateStack") : item.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div
+                    className="mon-date-sample"
+                    style={{
+                      color: toColorInput(settings.frontColor, toColorInput(defaultFrontColor(settings.kind), "#e8eef7")),
+                    }}
+                  >
+                    {formatDatePattern(now, dateFormatOf(settings.dateFormat).pattern)
+                      .split("\n")
+                      .map((line, index) => (
+                        <span key={index}>{line}</span>
+                      ))}
+                  </div>
+                  <p className="mon-settings-empty">{t("mon.everySecond")}</p>
                 </>
               ) : settings.kind === "line" || (isDrawKind(settings.kind) && settings.kind !== "note") ? (
                 settings.kind === "pen" || settings.kind === "arrow" ? (
@@ -3620,7 +3960,7 @@ export function MonitorWorkspace({
                 ) : null
               ) : (
                 <label className="mon-prop">
-                  <span>ข้อความ</span>
+                  <span>{t("mon.text")}</span>
                   {settings.kind === "note" ? (
                     <textarea
                       rows={3}
@@ -3634,114 +3974,143 @@ export function MonitorWorkspace({
                     />
                   )}
                 </label>
-              )}
+              )) : (
               <div className="mon-shape-editor">
-                <div className="cat-title">Shape Editor</div>
-                <label className="mon-prop">
-                  <span>รูปทรง</span>
-                  <select
-                    value={settings.shape || defaultShape(settings.kind)}
-                    onChange={(event) => patchSettings({ shape: event.target.value })}
+                <div className="mon-shape-head">
+                  <span
+                    className={"mon-shape-swatch is-" + (settings.shape || defaultShape(settings.kind))}
+                    style={{
+                      background: toColorInput(settings.fillColor, toColorInput(defaultFillColor(settings.kind), "#12353a")),
+                      borderColor: toColorInput(settings.borderColor, toColorInput(defaultBorderColor(settings.kind), "#5eead4")),
+                      color: toColorInput(settings.frontColor, toColorInput(defaultFrontColor(settings.kind), "#e8eef7")),
+                      borderRadius:
+                        (settings.shape || defaultShape(settings.kind)) === "ellipse"
+                          ? "50%"
+                          : (settings.shape || defaultShape(settings.kind)) === "round"
+                            ? `${Math.min(24, Number(settings.radius) || 8)}px`
+                            : "4px",
+                      transform: `rotate(${settings.rotation || 0}deg)`,
+                    }}
                   >
-                    <option value="rect">สี่เหลี่ยม</option>
-                    <option value="round">มุมโค้ง</option>
-                    <option value="ellipse">วงรี / วงกลม</option>
-                  </select>
-                </label>
-                {settings.shape !== "ellipse" && settings.shape !== "rect" ? (
-                  <label className="mon-prop">
-                    <span>มุมโค้ง</span>
-                    <input
-                      type="number"
-                      min="0"
-                      max="80"
-                      value={settings.radius ?? 8}
-                      onChange={(event) => patchSettings({ radius: Number(event.target.value) || 0 })}
-                    />
-                  </label>
-                ) : null}
-                <label className="mon-prop">
-                  <span>หมุน (องศา)</span>
-                  <input
-                    type="number"
-                    min="-180"
-                    max="180"
-                    value={settings.rotation || 0}
-                    onChange={(event) => patchSettings({ rotation: wrapRotation(event.target.value) })}
-                  />
-                </label>
-                <div className="mon-shape-size">
-                  <label className="mon-prop">
-                    <span>กว้าง</span>
-                    <input
-                      type="number"
-                      min={minSize(settings.kind).w}
-                      value={settings.w}
-                      onChange={(event) =>
-                        patchSettings({ w: Math.max(minSize(settings.kind).w, Number(event.target.value) || 0) })
-                      }
-                    />
-                  </label>
-                  <label className="mon-prop">
-                    <span>สูง</span>
-                    <input
-                      type="number"
-                      min={minSize(settings.kind).h}
-                      value={settings.h}
-                      onChange={(event) =>
-                        patchSettings({ h: Math.max(minSize(settings.kind).h, Number(event.target.value) || 0) })
-                      }
-                    />
-                  </label>
-                </div>
-                <div className="mon-shape-size">
-                  <label className="mon-prop">
-                    <span>สีพื้นหลัง</span>
-                    <div className="mon-color-row">
-                      <input
-                        type="color"
-                        value={toColorInput(settings.fillColor, toColorInput(defaultFillColor(settings.kind), "#12353a"))}
-                        onChange={(event) => patchSettings({ fillColor: event.target.value })}
-                      />
-                      <input
-                        value={settings.fillColor || defaultFillColor(settings.kind)}
-                        onChange={(event) => patchSettings({ fillColor: event.target.value })}
-                        placeholder="transparent"
-                      />
-                    </div>
-                  </label>
-                  <label className="mon-prop">
-                    <span>สีขอบ</span>
-                    <div className="mon-color-row">
-                      <input
-                        type="color"
-                        value={toColorInput(settings.borderColor, toColorInput(defaultBorderColor(settings.kind), "#5eead4"))}
-                        onChange={(event) => patchSettings({ borderColor: event.target.value })}
-                      />
-                      <input
-                        value={settings.borderColor || defaultBorderColor(settings.kind)}
-                        onChange={(event) => patchSettings({ borderColor: event.target.value })}
-                        placeholder="transparent"
-                      />
-                    </div>
-                  </label>
-                </div>
-                <label className="mon-prop">
-                  <span>สีตัวอักษร (front)</span>
-                  <div className="mon-color-row">
-                    <input
-                      type="color"
-                      value={toColorInput(settings.frontColor, toColorInput(defaultFrontColor(settings.kind), "#e8eef7"))}
-                      onChange={(event) => patchSettings({ frontColor: event.target.value })}
-                    />
-                    <input
-                      value={settings.frontColor || defaultFrontColor(settings.kind)}
-                      onChange={(event) => patchSettings({ frontColor: event.target.value })}
-                      placeholder="#e8eef7"
-                    />
+                    Aa
+                  </span>
+                  <div>
+                    <span className="mon-shape-kicker">{t("mon.shapeEditor")}</span>
+                    <strong>{settingsLabel}</strong>
                   </div>
-                </label>
+                </div>
+                <div className="mon-shape-group">
+                  <div className="mon-shape-group-title">{t("mon.shapeGeometry")}</div>
+                  <label className="mon-prop">
+                    <span>{t("mon.shape")}</span>
+                    <select
+                      value={settings.shape || defaultShape(settings.kind)}
+                      onChange={(event) => patchSettings({ shape: event.target.value })}
+                    >
+                      <option value="rect">{t("mon.shapeRect")}</option>
+                      <option value="round">{t("mon.shapeRound")}</option>
+                      <option value="ellipse">{t("mon.shapeEllipse")}</option>
+                    </select>
+                  </label>
+                  {settings.shape !== "ellipse" && settings.shape !== "rect" ? (
+                    <label className="mon-prop">
+                      <span>{t("mon.radius")}</span>
+                      <input
+                        type="number"
+                        min="0"
+                        max="80"
+                        value={settings.radius ?? 8}
+                        onChange={(event) => patchSettings({ radius: Number(event.target.value) || 0 })}
+                      />
+                    </label>
+                  ) : null}
+                  <label className="mon-prop">
+                    <span>{t("mon.rotate")}</span>
+                    <input
+                      type="number"
+                      min="-180"
+                      max="180"
+                      value={settings.rotation || 0}
+                      onChange={(event) => patchSettings({ rotation: wrapRotation(event.target.value) })}
+                    />
+                  </label>
+                  <div className="mon-shape-size">
+                    <label className="mon-prop">
+                      <span>{t("mon.width")}</span>
+                      <input
+                        type="number"
+                        min={minSize(settings.kind).w}
+                        value={settings.w}
+                        onChange={(event) =>
+                          patchSettings({ w: Math.max(minSize(settings.kind).w, Number(event.target.value) || 0) })
+                        }
+                      />
+                    </label>
+                    <label className="mon-prop">
+                      <span>{t("mon.height")}</span>
+                      <input
+                        type="number"
+                        min={minSize(settings.kind).h}
+                        value={settings.h}
+                        onChange={(event) =>
+                          patchSettings({ h: Math.max(minSize(settings.kind).h, Number(event.target.value) || 0) })
+                        }
+                      />
+                    </label>
+                  </div>
+                </div>
+                <div className="mon-shape-group">
+                  <div className="mon-shape-group-title">{t("mon.shapeColors")}</div>
+                  <div className="mon-shape-size">
+                    <label className="mon-prop">
+                      <span>{t("mon.fill")}</span>
+                      <div className="mon-color-row">
+                        <input
+                          type="color"
+                          value={toColorInput(settings.fillColor, toColorInput(defaultFillColor(settings.kind), "#12353a"))}
+                          onChange={(event) => patchSettings({ fillColor: event.target.value })}
+                        />
+                        <input
+                          value={settings.fillColor || defaultFillColor(settings.kind)}
+                          onChange={(event) => patchSettings({ fillColor: event.target.value })}
+                          placeholder="transparent"
+                        />
+                      </div>
+                    </label>
+                    <label className="mon-prop">
+                      <span>{t("mon.border")}</span>
+                      <div className="mon-color-row">
+                        <input
+                          type="color"
+                          value={toColorInput(settings.borderColor, toColorInput(defaultBorderColor(settings.kind), "#5eead4"))}
+                          onChange={(event) => patchSettings({ borderColor: event.target.value })}
+                        />
+                        <input
+                          value={settings.borderColor || defaultBorderColor(settings.kind)}
+                          onChange={(event) => patchSettings({ borderColor: event.target.value })}
+                          placeholder="transparent"
+                        />
+                      </div>
+                    </label>
+                  </div>
+                  <label className="mon-prop">
+                    <span>{t("mon.frontColor")}</span>
+                    <div className="mon-color-row">
+                      <input
+                        type="color"
+                        value={toColorInput(settings.frontColor, toColorInput(defaultFrontColor(settings.kind), "#e8eef7"))}
+                        onChange={(event) => patchSettings({ frontColor: event.target.value })}
+                      />
+                      <input
+                        value={settings.frontColor || defaultFrontColor(settings.kind)}
+                        onChange={(event) => patchSettings({ frontColor: event.target.value })}
+                        placeholder="#e8eef7"
+                      />
+                    </div>
+                  </label>
+                </div>
               </div>
+              )}
             </div>
             <div className="mon-settings-actions">
               <button
@@ -3753,10 +4122,137 @@ export function MonitorWorkspace({
                   closeSettings();
                 }}
               >
-                ลบ
+                {t("common.delete")}
               </button>
-              <button className="btn btn-primary" type="button" onClick={closeSettings}>
-                บันทึก
+              <button className="btn btn-primary" type="button" onClick={saveSettings}>
+                {t("common.save")}
+              </button>
+            </div>
+            {iconLibraryOpen && usesIconLibrary(settings.kind) ? (
+              <div
+                className="mon-icon-library-pop"
+                onClick={() => {
+                  setIconLibraryOpen(false);
+                  setWordlampLibraryIndex(-1);
+                }}
+              >
+                <div
+                  className="mon-icon-library"
+                  role="dialog"
+                  aria-label={settings.kind === "image" ? t("mon.imageLibrary") : t("mon.iconLibrary")}
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <div className="mon-icon-library-head">
+                    <span>{settings.kind === "image" ? t("mon.imageLibrary") : t("mon.iconLibrary")}</span>
+                    <button
+                      className="btn btn-ghost"
+                      type="button"
+                      onClick={() => {
+                        setIconLibraryOpen(false);
+                        setWordlampLibraryIndex(-1);
+                      }}
+                    >
+                      {t("common.close")}
+                    </button>
+                  </div>
+                  {savedIcons.length ? (
+                    <div className="mon-icon-library-grid">
+                      {savedIcons.map((item) => {
+                        const localName = widgets.find(
+                          (widget) => widget.imageSrc === item.url && String(widget.imageName || "").trim()
+                        )?.imageName;
+                        const label = String(localName || item.name || "").trim();
+                        const currentSrc =
+                          settings.kind === "wordlamp"
+                            ? settings.pictureMap?.[wordlampLibraryIndex]?.imageSrc
+                            : settings.imageSrc;
+                        const selected = currentSrc === item.url;
+                        const pickImage = () => {
+                          if (settings.kind === "wordlamp" && wordlampLibraryIndex >= 0) {
+                            patchPictureRow(wordlampLibraryIndex, { imageSrc: item.url });
+                          } else if (settings.kind === "image") {
+                            patchSettings({ imageSrc: item.url });
+                          } else {
+                            patchSettings({ imageSrc: item.url, imageName: label });
+                          }
+                          setIconLibraryOpen(false);
+                          setWordlampLibraryIndex(-1);
+                        };
+                        if (settings.kind === "image") {
+                          return (
+                            <div key={item.url} className={"mon-image-library-card" + (selected ? " is-on" : "")}>
+                              <button
+                                type="button"
+                                className={"mon-icon-library-item" + (selected ? " is-on" : "")}
+                                disabled={imageBusy}
+                                onClick={pickImage}
+                              >
+                                <img src={item.url} alt="" />
+                              </button>
+                              <button
+                                className="mon-image-library-delete"
+                                type="button"
+                                disabled={imageBusy}
+                                aria-label={t("mon.deleteLibraryImage")}
+                                onClick={() => askRemoveLibraryImage(item)}
+                              >
+                                {t("common.delete")}
+                              </button>
+                            </div>
+                          );
+                        }
+                        return (
+                          <button
+                            key={item.url}
+                            type="button"
+                            className={"mon-icon-library-item" + (selected ? " is-on" : "")}
+                            onClick={pickImage}
+                          >
+                            <img src={item.url} alt="" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="mon-settings-empty">
+                      {settings.kind === "image" ? t("mon.noLibraryImage") : t("mon.noLibraryIcon")}
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      {pendingLibraryDelete ? (
+        <div className="mon-delete-overlay" role="presentation">
+          <div className="mon-delete-dialog" role="dialog" aria-modal="true" aria-labelledby="mon-delete-title">
+            <div className="mon-delete-preview">
+              <img src={pendingLibraryDelete.url} alt="" />
+            </div>
+            <p className="mon-delete-kicker">{t("mon.deleteConfirmKicker")}</p>
+            <h3 id="mon-delete-title">{t("mon.deleteLibraryImage")}</h3>
+            <p>{t("mon.deleteImageAsk")}</p>
+            {imageError ? <p className="mon-delete-error">{imageError}</p> : null}
+            <div className="mon-delete-actions">
+              <button
+                className="btn btn-ghost"
+                type="button"
+                disabled={imageBusy}
+                onClick={() => {
+                  setPendingLibraryDelete(null);
+                  setImageError("");
+                }}
+              >
+                {t("common.back")}
+              </button>
+              <button
+                className="btn btn-danger"
+                type="button"
+                disabled={imageBusy}
+                onClick={confirmRemoveLibraryImage}
+              >
+                {imageBusy ? t("mon.deleting") : t("common.delete")}
               </button>
             </div>
           </div>

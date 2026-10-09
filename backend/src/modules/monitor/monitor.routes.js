@@ -17,4 +17,6 @@ monitorRouter.post("/run", controller.syncRun);
 monitorRouter.get("/pictures", controller.listPictures);
 monitorRouter.post("/pictures", controller.savePicture);
 monitorRouter.delete("/pictures/:id", controller.removePicture);
+monitorRouter.get("/images", controller.listImages);
 monitorRouter.post("/images", controller.uploadImage);
+monitorRouter.delete("/images/:file", controller.removeImage);

@@ -1,5 +1,17 @@
 import { API_PATHS } from "@/constants/api.js";
+import { LOCALE_KEY } from "@/constants/config.js";
+import { translate } from "@/i18n/messages.js";
 import { api } from "@/services/api.js";
+
+function imageError(key) {
+  let locale = "th";
+  try {
+    locale = localStorage.getItem(LOCALE_KEY) === "en" ? "en" : "th";
+  } catch {
+    locale = "th";
+  }
+  return new Error(translate(key, null, locale));
+}
 
 export function getMonitor() {
   return api(API_PATHS.monitor);
@@ -66,7 +78,7 @@ function readFileAsDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(new Error("อ่านรูปไม่สำเร็จ"));
+    reader.onerror = () => reject(imageError("tool.readImageFail"));
     reader.readAsDataURL(file);
   });
 }
@@ -81,11 +93,11 @@ function payloadFromDataUrl(dataUrl, mime) {
 function fileToImagePayload(file) {
   return new Promise((resolve, reject) => {
     if (!file || !String(file.type || "").startsWith("image/")) {
-      reject(new Error("เลือกไฟล์รูปภาพ"));
+      reject(imageError("tool.pickImage"));
       return;
     }
     if (file.size > 4 * 1024 * 1024) {
-      reject(new Error("ไฟล์รูปใหญ่เกินไป"));
+      reject(imageError("tool.imageTooBig"));
       return;
     }
     if (file.type === "image/gif") {
@@ -118,12 +130,20 @@ function fileToImagePayload(file) {
   });
 }
 
+export function listMonitorImages() {
+  return api(API_PATHS.monitorImages);
+}
+
 export async function uploadMonitorImage(file) {
   const payload = await fileToImagePayload(file);
   return api(API_PATHS.monitorImages, {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function deleteMonitorImage(filename) {
+  return api(`${API_PATHS.monitorImages}/${encodeURIComponent(filename)}`, { method: "DELETE" });
 }
 
 export function listMonitorPictures() {

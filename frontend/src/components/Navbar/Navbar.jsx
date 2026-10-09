@@ -4,6 +4,8 @@ import { usePrefs } from "@/hooks/usePrefs.js";
 import { useSite } from "@/hooks/useSite.js";
 import { Logo } from "@/components/Logo/Logo.jsx";
 import { PrefsSwitch } from "@/components/PrefsSwitch/PrefsSwitch.jsx";
+import { ToolbarIcon } from "@/components/ToolbarIcon.jsx";
+import logoutIcon from "@/assets/icons/log-out.svg";
 
 function StatusChip({ label, item, t }) {
   const online = Boolean(item?.online);
@@ -42,8 +44,14 @@ export function Navbar() {
       <div className="header-right">
         <PrefsSwitch />
         <span className="user-chip">{user?.username}</span>
-        <button className="btn btn-ghost" type="button" onClick={logout}>
-          {t("header.logout")}
+        <button
+          className="btn btn-ghost header-logout"
+          type="button"
+          onClick={logout}
+          aria-label={t("header.logout")}
+        >
+          <ToolbarIcon src={logoutIcon} />
+          <span className="header-logout-tip">{t("header.logout")}</span>
         </button>
       </div>
     </header>

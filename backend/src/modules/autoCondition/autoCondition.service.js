@@ -1,3 +1,4 @@
+import { createGate } from "../../store/asyncGate.js";
 import { createJsonStore } from "../../store/jsonStore.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -293,9 +294,19 @@ async function buildWindowRows(groups) {
   });
 }
 
+/** Keep a store snapshot and its amr_order_run_auto write in one turn. */
+const withOrderSnapshot = createGate();
+
 /** Rebuild amr_order_run_auto.order_json from current Auto Condition windows + latest Semi auto cards. */
 let resyncInflight = null;
 let resyncQueued = false;
+
+async function writeOrderRowsFromStore() {
+  const data = store.read() || {};
+  const groups = sanitizeGroups(data);
+  await saveAmrOrderRunAuto(await buildWindowRows(groups));
+  return groups.length;
+}
 
 export async function resyncOrderRunAuto() {
   if (resyncInflight) {
@@ -305,10 +316,7 @@ export async function resyncOrderRunAuto() {
 
   resyncInflight = (async () => {
     try {
-      const data = store.read() || {};
-      const groups = sanitizeGroups(data);
-      await saveAmrOrderRunAuto(await buildWindowRows(groups));
-      return groups.length;
+      return await withOrderSnapshot(() => writeOrderRowsFromStore());
     } finally {
       resyncInflight = null;
       if (resyncQueued) {
@@ -332,6 +340,10 @@ function windowStatusForMaMode(runMode, buttonStatus) {
  *  others: "leave" = do not touch windows without M/A (toggle hidden button)
  *          "run"   = set those windows to 3 (Monitor Start) */
 export async function applyMaModeRunStatuses({ others = "leave" } = {}) {
+  return withOrderSnapshot(() => applyMaModeRunStatusesNow(others));
+}
+
+async function applyMaModeRunStatusesNow(others = "leave") {
   const data = store.read() || {};
   const groups = sanitizeGroups(data);
   const buttonIds = [
@@ -368,7 +380,9 @@ export async function applyMaModeRunStatuses({ others = "leave" } = {}) {
 export async function save(input = {}) {
   const groups = sanitizeGroups(input);
   const next = { groups, surfaces: sanitizeSurfaces(input, groups) };
-  store.write(next);
-  await saveAmrOrderRunAuto(await buildWindowRows(next.groups));
+  await withOrderSnapshot(async () => {
+    store.write(next);
+    await saveAmrOrderRunAuto(await buildWindowRows(next.groups));
+  });
   return next;
 }

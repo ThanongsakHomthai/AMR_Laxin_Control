@@ -36,6 +36,7 @@ function sanitizePayload(kind, payload = {}) {
     if (payload.collapsed) next.collapsed = true;
     return next;
   }
+  if (kind === "condition") return { op: "OR" };
   if (kind === "position") return { value: String(payload.value || "") };
   if (kind === "type") {
     const template = TASK_TEMPLATES.find((item) => item.id === payload.templateId);
@@ -108,6 +109,26 @@ function sanitizeTask(block) {
   };
 }
 
+function sanitizeCondition(block) {
+  const op = "OR";
+  const rawWait = block?.wait;
+  const wait = rawWait?.kind === "wait" ? sanitizeHolder(rawWait) : null;
+  return {
+    id: block?.id || randomUUID(),
+    kind: "condition",
+    payload: { op },
+    wait,
+  };
+}
+
+function sanitizeWaitChild(block) {
+  if (block?.kind === "io" || block?.kind === "wordlamp") return sanitizeSetWaitChild(block);
+  if (block?.kind === "task") return sanitizeTask(block);
+  if (block?.kind === "count") return sanitizeCountBlock(block);
+  if (block?.kind === "set" || block?.kind === "wait") return sanitizeHolder(block);
+  return null;
+}
+
 function sanitizeHolder(block) {
   const kind = isIoHolder(block?.kind) ? block.kind : null;
   if (!kind) return null;
@@ -116,12 +137,20 @@ function sanitizeHolder(block) {
     : Array.isArray(block.ios)
       ? block.ios
       : [];
-  return {
+  const holder = {
     id: block?.id || randomUUID(),
     kind,
     payload: sanitizePayload(kind, block?.payload),
-    children: nested.map(sanitizeSetWaitChild).filter(Boolean),
+    children: nested.map(kind === "wait" ? sanitizeWaitChild : sanitizeSetWaitChild).filter(Boolean),
   };
+  if (kind !== "wait") return holder;
+  const conditions = [];
+  for (const raw of Array.isArray(block.conditions) ? block.conditions : []) {
+    if (raw?.kind !== "condition") continue;
+    conditions.push(sanitizeCondition(raw));
+  }
+  holder.conditions = conditions;
+  return holder;
 }
 
 function sanitizeCountBlock(block) {

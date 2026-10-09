@@ -270,7 +270,7 @@ function DropZone({
   );
 }
 
-function serializePreviewNode(node, taskMap, index) {
+function serializePreviewNode(node, taskMap, index, t) {
   if (isTriggerNode(node)) {
     const entry = {
       seq: index + 1,
@@ -300,12 +300,13 @@ function serializePreviewNode(node, taskMap, index) {
     seq: index + 1,
     kind: "task",
     taskId: node.taskId,
-    name: task?.name || "(ถูกลบแล้ว)",
+    name: task?.name || t("auto.taskGone"),
     blocks: countBlocks(task?.blocks),
   };
 }
 
 function TriggerCanvasCard({ node, buttons = [], onPatch, onMoveDrag, locked = false }) {
+  const { t } = usePrefs();
   const triggerType = node.triggerType || "";
   const selectedId = String(node.button?.item_id || "");
   const options = Array.isArray(buttons) ? [...buttons] : [];
@@ -333,7 +334,7 @@ function TriggerCanvasCard({ node, buttons = [], onPatch, onMoveDrag, locked = f
       >
         <h3>Trigger</h3>
         {locked ? null : (
-          <button className="block-remove" type="button" data-remove={node.id} aria-label="ลบ">
+          <button className="block-remove" type="button" data-remove={node.id} aria-label={t("common.delete")}>
             ×
           </button>
         )}
@@ -381,7 +382,7 @@ function TriggerCanvasCard({ node, buttons = [], onPatch, onMoveDrag, locked = f
       ) : null}
       {triggerType === "button" ? (
         <label className="auto-button-field">
-          <span>ปุ่มจาก Monitor</span>
+          <span>{t("auto.monitorButton")}</span>
           <select
             disabled={locked}
             value={selectedId}
@@ -394,7 +395,7 @@ function TriggerCanvasCard({ node, buttons = [], onPatch, onMoveDrag, locked = f
               });
             }}
           >
-            <option value="">{options.length ? "เลือกปุ่ม" : "ยังไม่มีปุ่ม type button"}</option>
+            <option value="">{options.length ? t("auto.pickButton") : t("auto.noButton")}</option>
             {options.map((item) => (
               <option key={item.item_id} value={item.item_id}>
                 {item.name || item.item_id}
@@ -408,6 +409,7 @@ function TriggerCanvasCard({ node, buttons = [], onPatch, onMoveDrag, locked = f
 }
 
 function BatteryCanvasCard({ node, onPatch, onMoveDrag, locked = false }) {
+  const { t } = usePrefs();
   const status = batteryStatus(node);
 
   return (
@@ -427,13 +429,13 @@ function BatteryCanvasCard({ node, onPatch, onMoveDrag, locked = false }) {
       >
         <h3>Battery</h3>
         {locked ? null : (
-          <button className="block-remove" type="button" data-remove={node.id} aria-label="ลบ">
+          <button className="block-remove" type="button" data-remove={node.id} aria-label={t("common.delete")}>
             ×
           </button>
         )}
       </div>
       <label className="auto-button-field">
-        <span>สถานะ</span>
+        <span>{t("auto.status")}</span>
         <select
           disabled={locked}
           value={status ? "true" : "false"}
@@ -447,7 +449,17 @@ function BatteryCanvasCard({ node, onPatch, onMoveDrag, locked = false }) {
   );
 }
 
-export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons = [], onChange, locked = false }) {
+export function AutoConditionWorkspace({
+  tasks,
+  groups,
+  surfaces = [],
+  buttons = [],
+  onChange,
+  onEditCanvas,
+  locked = false,
+  modeEditing = false,
+  focusWindowNo = 0,
+}) {
   const { t } = usePrefs();
   const [lockedPage, setLockedPage] = useState(1);
   const [activeDrop, setActiveDrop] = useState("");
@@ -637,6 +649,13 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
     emit(numberedGroups, next);
   }
 
+  useEffect(() => {
+    if (locked || !focusWindowNo) return undefined;
+    const node = viewportRef.current?.querySelector(`[data-window-no="${focusWindowNo}"]`);
+    node?.scrollIntoView({ block: "nearest", inline: "center" });
+    return undefined;
+  }, [locked, focusWindowNo]);
+
   const hiddenButtons = (Array.isArray(buttons) ? buttons : []).filter(
     (item) => String(item.mode || item.ui_json?.mode || "").trim() === "hidden"
   );
@@ -765,7 +784,7 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
   const preview = {
     groups: numberedGroups.map((group) => ({
       window: `window${group.windowNo}`,
-      nodes: group.nodes.map((node, index) => serializePreviewNode(node, taskMap, index)),
+      nodes: group.nodes.map((node, index) => serializePreviewNode(node, taskMap, index, t)),
     })),
   };
 
@@ -783,7 +802,17 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
               const windowReady = group ? isAutoWindowReady(group, taskMap) : false;
               return (
                 <article key={group?.id || `empty-${index}`} className={"auto-locked-window" + (group ? "" : " is-empty")}>
-                  <h3>window{index + 1}</h3>
+                  <div className="auto-locked-window-head">
+                    <h3>window{index + 1}</h3>
+                    <button
+                      type="button"
+                      className="btn btn-ghost auto-window-edit"
+                      disabled={!onEditCanvas}
+                      onClick={() => onEditCanvas?.(index + 1)}
+                    >
+                      {t("auto.editCanvas")}
+                    </button>
+                  </div>
                   {group ? (
                     <>
                       <ul className="auto-locked-window-list">
@@ -793,34 +822,36 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
                               ? triggerSummary(node)
                               : isBatteryNode(node)
                                 ? batterySummary(node)
-                                : taskMap.get(node.taskId)?.name || "Task ถูกลบแล้ว"}
+                                : taskMap.get(node.taskId)?.name || t("auto.taskDeleted")}
                           </li>
                         ))}
                       </ul>
-                      <div className="auto-locked-mode">
+                      <div className={"auto-locked-mode" + (modeEditing ? "" : " is-readonly")}>
                         <button
                           type="button"
                           className={"auto-check-btn auto-check-btn-row" + (group.maMode ? " is-checked" : "")}
+                          disabled={!modeEditing}
                           onClick={() => patchGroup(group.id, { maMode: !group.maMode })}
                         >
                           <span className="auto-check-box" aria-hidden="true">
                             {group.maMode ? "✓" : ""}
                           </span>
-                          <span className="auto-check-text">โหมด M/A</span>
+                          <span className="auto-check-text">{t("auto.maMode")}</span>
                         </button>
                       </div>
                       {group.maMode ? (
                         <>
-                          <div className="auto-locked-mode">
+                          <div className={"auto-locked-mode" + (modeEditing ? "" : " is-readonly")}>
                             <span className="auto-locked-mode-label">Hidden button</span>
                             {hiddenButtons.length ? (
                               <select
                                 value={group.hiddenButtonId || ""}
+                                disabled={!modeEditing}
                                 onChange={(event) =>
                                   patchGroup(group.id, { hiddenButtonId: event.target.value })
                                 }
                               >
-                                <option value="">เลือก hidden button</option>
+                                <option value="">{t("auto.pickHidden")}</option>
                                 {hiddenButtons.map((btn) => (
                                   <option key={btn.item_id} value={btn.item_id}>
                                     {btn.name || btn.item_id}
@@ -832,12 +863,12 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
                                 ) : null}
                               </select>
                             ) : (
-                              <p className="auto-locked-mode-hint">ยังไม่มี button hidden ใน Monitor</p>
+                              <p className="auto-locked-mode-hint">{t("auto.noHidden")}</p>
                             )}
                           </div>
                           {group.hiddenButtonId ? (
-                            <div className="auto-locked-mode">
-                              <span className="auto-locked-mode-label">เลือก Auto / Manual</span>
+                            <div className={"auto-locked-mode" + (modeEditing ? "" : " is-readonly")}>
+                              <span className="auto-locked-mode-label">{t("auto.pickMode")}</span>
                               <div className="auto-mode-toggle" role="group" aria-label="Manual or Auto">
                                 <button
                                   type="button"
@@ -845,6 +876,7 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
                                     "auto-check-btn" +
                                     ((group.runMode || "auto") !== "manual" ? " is-checked" : "")
                                   }
+                                  disabled={!modeEditing}
                                   onClick={() => patchGroup(group.id, { runMode: "auto" })}
                                 >
                                   <span className="auto-check-mark" aria-hidden="true">
@@ -858,6 +890,7 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
                                     "auto-check-btn" +
                                     (group.runMode === "manual" ? " is-checked" : "")
                                   }
+                                  disabled={!modeEditing}
                                   onClick={() => patchGroup(group.id, { runMode: "manual" })}
                                 >
                                   <span className="auto-check-mark" aria-hidden="true">
@@ -883,7 +916,7 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
                       </div>
                     </>
                   ) : (
-                    <p className="section-help">ว่าง</p>
+                    <p className="section-help">{t("auto.empty")}</p>
                   )}
                 </article>
               );
@@ -934,7 +967,7 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
             <div
               className="toolbox-item kind-io"
               draggable
-              title="ลากไปวางเป็นลำดับแรก"
+              title={t("auto.dragFirst")}
               onDragStart={(event) => {
                 setDragKind("trigger");
                 event.dataTransfer.setData("text/plain", "trigger-node");
@@ -942,12 +975,12 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
               }}
             >
               <strong>Trigger</strong>
-              <span>IO trigger หรือ Button trigger</span>
+              <span>{t("auto.ioOrButton")}</span>
             </div>
             <div
               className="toolbox-item kind-wait"
               draggable
-              title="ลากไปวางเป็นลำดับแรก"
+              title={t("auto.dragFirst")}
               onDragStart={(event) => {
                 setDragKind("trigger");
                 event.dataTransfer.setData("text/plain", "battery-node");
@@ -955,7 +988,7 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
               }}
             >
               <strong>Battery</strong>
-              <span>เลือกสถานะ true / false</span>
+              <span>{t("auto.batteryState")}</span>
             </div>
           </div>
         ) : null}
@@ -976,14 +1009,14 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
           <div className="mon-cat-body is-drawing">
             <div className="toolbox-order">{t("auto.taskCardsHint")}</div>
             {tasks.length === 0 ? (
-              <p className="section-help">ยังไม่มี Task card — สร้างที่แถบ Semi auto ก่อน</p>
+              <p className="section-help">{t("auto.noCards")}</p>
             ) : (
               tasks.map((task) => (
                 <article
                   key={task.id}
                   className="auto-tool-card"
                   draggable
-                  title="ลากไปวางบน canvas"
+                  title={t("auto.dragCanvas")}
                   onDragStart={(event) => {
                     setDragKind("task");
                     event.dataTransfer.setData("text/plain", `task-node:${task.id}`);
@@ -991,7 +1024,7 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
                   }}
                 >
                   <h3>{task.name}</h3>
-                  <div className="meta">{countBlocks(task.blocks)} บล็อก</div>
+                  <div className="meta">{t("semi.blocks", { n: countBlocks(task.blocks) })}</div>
                 </article>
               ))
             )}
@@ -1169,7 +1202,7 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
                     const group = groupByWindow.get(windowNo);
                     if (!group) {
                       return (
-                        <div className="auto-group-col" key={`empty-${surface.id}-${windowNo}`}>
+                        <div className="auto-group-col" data-window-no={windowNo} key={`empty-${surface.id}-${windowNo}`}>
                           <div className="nest-panel under-main auto-seq-panel is-empty">
                             <div className="nest-title">window{windowNo}</div>
                             <DropZone
@@ -1189,7 +1222,7 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
                     const taskNodes = group.nodes.filter((node) => !isConditionNode(node));
                     const scrollTasks = taskNodes.length >= 2;
                     return (
-                      <div className="auto-group-col" key={group.id}>
+                      <div className="auto-group-col" data-window-no={windowNo} key={group.id}>
                         <div className="nest-panel under-main auto-seq-panel">
                           <div className="nest-title">window{windowNo}</div>
                           {conditionNode ? (
@@ -1251,15 +1284,15 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
                                   >
                                     <article className={"auto-canvas-card" + (task ? "" : " is-missing")}>
                                       <div className="auto-canvas-top">
-                                        <h3>{task?.name || "Task ถูกลบแล้ว"}</h3>
+                                        <h3>{task?.name || t("auto.taskDeleted")}</h3>
                                         {locked ? null : (
-                                          <button className="block-remove" type="button" data-remove={node.id} aria-label="ลบ">
+                                          <button className="block-remove" type="button" data-remove={node.id} aria-label={t("common.delete")}>
                                             ×
                                           </button>
                                         )}
                                       </div>
                                       <p className="auto-task-meta">
-                                        {task ? `${countBlocks(task.blocks)} บล็อก` : "ไม่มีข้อมูลจาก Semi auto"}
+                                        {task ? t("semi.blocks", { n: countBlocks(task.blocks) }) : t("auto.noTaskData")}
                                       </p>
                                     </article>
                                   </div>
@@ -1288,7 +1321,7 @@ export function AutoConditionWorkspace({ tasks, groups, surfaces = [], buttons =
 
       <aside className="preview-panel">
         <div className="section-title">Auto Condition JSON</div>
-        <p className="section-help ui-hint">รายละเอียดข้อมูล JSON</p>
+        <p className="section-help ui-hint">{t("auto.jsonHelp")}</p>
         <pre className="code-preview">{JSON.stringify(preview, null, 2)}</pre>
       </aside>
     </div>

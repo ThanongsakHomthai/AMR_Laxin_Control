@@ -477,6 +477,21 @@ function readPose(item) {
   return null;
 }
 
+function readUnFinishRoute(item) {
+  const raw = item?.unFinishRoute ?? item?.unfinishRoute ?? item?.un_finish_route ?? item?.UnFinishRoute;
+  if (raw == null || raw === "") return null;
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof raw === "object") return raw;
+  return null;
+}
+
 export function extractOnlineAmrs(payload) {
   const nested = payload?.data;
   let list = asList(nested).length ? asList(nested) : asList(payload);
@@ -527,6 +542,7 @@ export function extractOnlineAmrs(payload) {
       taskChainId: !chain || chain === "0" || chain === "null" ? "" : chain,
       loadStatus,
       positionName,
+      unFinishRoute: readUnFinishRoute(item),
     });
   }
   return amrs;

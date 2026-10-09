@@ -19,6 +19,27 @@ function asPlaceName(value, max = 128) {
   return fake?.[1] ? fake[1].slice(0, max) : raw;
 }
 
+function parseStoredJson(value) {
+  if (value == null || value === "") return null;
+  if (typeof value === "object") return value;
+  try {
+    const parsed = JSON.parse(String(value));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function asJsonText(value) {
+  if (value == null) return null;
+  try {
+    const text = JSON.stringify(value);
+    return text && text !== "null" ? text : null;
+  } catch {
+    return null;
+  }
+}
+
 export function toAmrApiRow(row) {
   if (!row) return null;
   return {
@@ -33,6 +54,7 @@ export function toAmrApiRow(row) {
     loadStatus: asText(normalizeLoadStatus(row.load_status), 32),
     positionName: asPlaceName(row.position_name || row.position, 128),
     position: asPlaceName(row.position_name || row.position, 128),
+    unFinishRoute: parseStoredJson(row.un_finish_route),
     updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
   };
 }
@@ -59,6 +81,7 @@ export async function upsertAmrRawData(amrs = []) {
             (typeof item?.coordinate?.location === "string" ? item.coordinate.location : ""),
           128
         ),
+        unFinishRoute: asJsonText(item?.unFinishRoute),
       };
     })
     .filter(Boolean);
@@ -81,31 +104,46 @@ export async function upsertAmrRawData(amrs = []) {
     row.loadStatus,
     row.positionName,
     row.positionName,
+    row.unFinishRoute,
   ]);
-
-  await db.query(
-    `INSERT INTO amr_raw_data
-      (amr_id, amr_name, x, y, theta, battery_percentile, status, task_chain_id, load_status, position_name, position)
-     VALUES ?
-     ON DUPLICATE KEY UPDATE
-      amr_name = VALUES(amr_name),
-      x = VALUES(x),
-      y = VALUES(y),
-      theta = VALUES(theta),
-      battery_percentile = VALUES(battery_percentile),
-      status = VALUES(status),
-      task_chain_id = VALUES(task_chain_id),
-      load_status = VALUES(load_status),
-      position_name = VALUES(position_name),
-      position = VALUES(position),
-      updated_at = CURRENT_TIMESTAMP`,
-    [values]
-  );
 
   const ids = list.map((row) => row.amrId);
   const placeholders = ids.map(() => "?").join(", ");
-  await db.query(`DELETE FROM amr_raw_data WHERE amr_id NOT IN (${placeholders})`, ids);
-  return list.length;
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.query(
+      `INSERT INTO amr_raw_data
+        (amr_id, amr_name, x, y, theta, battery_percentile, status, task_chain_id, load_status, position_name, position, un_finish_route)
+       VALUES ?
+       ON DUPLICATE KEY UPDATE
+        amr_name = VALUES(amr_name),
+        x = VALUES(x),
+        y = VALUES(y),
+        theta = VALUES(theta),
+        battery_percentile = VALUES(battery_percentile),
+        status = VALUES(status),
+        task_chain_id = VALUES(task_chain_id),
+        load_status = VALUES(load_status),
+        position_name = VALUES(position_name),
+        position = VALUES(position),
+        un_finish_route = VALUES(un_finish_route),
+        updated_at = CURRENT_TIMESTAMP`,
+      [values]
+    );
+    await conn.query(`DELETE FROM amr_raw_data WHERE amr_id NOT IN (${placeholders})`, ids);
+    await conn.commit();
+    return list.length;
+  } catch (err) {
+    try {
+      await conn.rollback();
+    } catch {
+      /* ignore rollback errors */
+    }
+    throw err;
+  } finally {
+    conn.release();
+  }
 }
 
 export async function getAmrLoadStatus(amrId) {
@@ -135,7 +173,7 @@ export async function getAmrRawById(amrId) {
   const db = await getPool();
   const [rows] = await db.query(
     `SELECT amr_id, amr_name, x, y, theta, battery_percentile, status, task_chain_id,
-            load_status, position_name, position, updated_at
+            load_status, position_name, position, un_finish_route, updated_at
      FROM amr_raw_data
      WHERE amr_id = ?
      LIMIT 1`,
@@ -148,7 +186,7 @@ export async function listAmrRawData() {
   const db = await getPool();
   const [rows] = await db.query(
     `SELECT amr_id, amr_name, x, y, theta, battery_percentile, status, task_chain_id,
-            load_status, position_name, position, updated_at
+            load_status, position_name, position, un_finish_route, updated_at
      FROM amr_raw_data
      ORDER BY amr_id ASC`
   );

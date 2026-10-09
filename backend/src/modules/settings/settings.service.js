@@ -1,5 +1,6 @@
 import { env } from "../../config/env.js";
 import { getPool } from "../../db/mysql.js";
+import { createSingleFlight } from "../../store/asyncGate.js";
 
 export const SETTING_DEFS = [
   {
@@ -173,21 +174,33 @@ function rowsToMap(rows) {
   return map;
 }
 
-export async function getAppSettingsMap() {
-  if (settingsCache && Date.now() - settingsCache.at < 2000) return settingsCache.map;
+let settingsEpoch = 0;
+const loadSettingsOnce = createSingleFlight();
+
+async function loadAppSettings(epoch) {
   const db = await getPool();
   await ensureSettingRows(db);
   const [rows] = await db.query(
     `SELECT setting_key, setting_value FROM amr_settings ORDER BY sort_order ASC, setting_key ASC`
   );
+  if (epoch !== settingsEpoch) return null;
   const map = rowsToMap(rows);
   applyCorsCache(map);
   settingsCache = { at: Date.now(), map };
   return map;
 }
 
+export async function getAppSettingsMap() {
+  if (settingsCache && Date.now() - settingsCache.at < 2000) return settingsCache.map;
+  const epoch = settingsEpoch;
+  const map = await loadSettingsOnce(() => loadAppSettings(epoch));
+  if (map && epoch === settingsEpoch) return map;
+  return getAppSettingsMap();
+}
+
 export function invalidateSettingsCache() {
   settingsCache = null;
+  settingsEpoch += 1;
 }
 
 export async function getSetting(key, fallback = "") {

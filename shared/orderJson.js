@@ -39,11 +39,25 @@ function serializeTask(task) {
   };
 }
 
+function serializeCondition(block) {
+  return {
+    kind: "condition",
+    op: "OR",
+    wait: block.wait ? serializeHolder(block.wait) : null,
+  };
+}
+
 function serializeHolder(block) {
+  const children = block.children || [];
+  const flow = children.filter((child) => child.kind !== "io" && child.kind !== "wordlamp");
   return {
     kind: block.kind,
     name: block.payload?.name || "",
-    ios: (block.children || []).map(serializeSetWaitChild),
+    ios: children.filter((child) => child.kind === "io" || child.kind === "wordlamp").map(serializeSetWaitChild),
+    ...(flow.length ? { flow: flow.map(serializeSequenceItem) } : {}),
+    ...(block.kind === "wait" && (block.conditions || []).length
+      ? { conditions: block.conditions.map(serializeCondition) }
+      : {}),
   };
 }
 
