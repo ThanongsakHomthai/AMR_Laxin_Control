@@ -1,5 +1,6 @@
 import { buildOrderJson, makeOrderId } from "@aitech/shared";
-import { ensureRunRow, getPool } from "../../db/mysql.js";
+import { ensureRunRow, getPool, tableExists } from "../../db/mysql.js";
+import { createGate } from "../../store/asyncGate.js";
 import * as tasksService from "../tasks/tasks.service.js";
 
 function isRetryableLock(err) {
@@ -21,6 +22,9 @@ const STATUS_RUNNING = "3";
 const STATUS_CANCELLED = "1";
 const HISTORY_ORDER_STATUS = "2";
 const RUN_ROW_ID = 1;
+const CREATE_TABLE = "con_amr_order_create";
+const CREATE_CHECK_MS = 3000;
+const withRunRow = createGate();
 
 export async function getActiveRun() {
   const db = await getPool();
@@ -99,8 +103,75 @@ async function upsertRunRow(db, payload) {
   return RUN_ROW_ID;
 }
 
+let createWatchTimer = null;
+let createWatchBusy = false;
+
+export function startOrderCreateWatcher(intervalMs = 1000) {
+  if (createWatchTimer) return;
+  const tick = () => {
+    if (createWatchBusy) return;
+    createWatchBusy = true;
+    releaseRunWhenCreateEmpty()
+      .catch((err) => {
+        console.error("con_amr_order_create check failed:", err.message);
+      })
+      .finally(() => {
+        createWatchBusy = false;
+      });
+  };
+  createWatchTimer = setInterval(tick, Math.max(500, Number(intervalMs) || 1000));
+  if (typeof createWatchTimer.unref === "function") createWatchTimer.unref();
+}
+
+async function createTableHasRows(db) {
+  if (!(await tableExists(db, CREATE_TABLE))) return false;
+  const [rows] = await db.query(`SELECT 1 FROM \`${CREATE_TABLE}\` LIMIT 1`);
+  return rows.length > 0;
+}
+
+async function releaseRunWhenCreateEmpty() {
+  return withRunRow(async () => {
+    let last = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await releaseRunWhenCreateEmptyOnce();
+        return;
+      } catch (err) {
+        last = err;
+        if (!isRetryableLock(err) || attempt === 2) throw err;
+      }
+    }
+    throw last;
+  });
+}
+
+async function releaseRunWhenCreateEmptyOnce() {
+  const db = await getPool();
+  const [runs] = await db.query(
+    `SELECT id
+     FROM amr_order_run
+     WHERE id = ? AND status = ? AND updated_at <= DATE_SUB(NOW(), INTERVAL ? SECOND)
+     LIMIT 1`,
+    [RUN_ROW_ID, STATUS_RUNNING, CREATE_CHECK_MS / 1000]
+  );
+  if (!runs.length) return;
+  if (await createTableHasRows(db)) return;
+
+  const [result] = await db.query(
+    `UPDATE amr_order_run
+     SET status = ?,
+         order_json = '',
+         updated_at = NOW()
+     WHERE id = ? AND status = ? AND updated_at <= DATE_SUB(NOW(), INTERVAL ? SECOND)`,
+    [STATUS_CANCELLED, RUN_ROW_ID, STATUS_RUNNING, CREATE_CHECK_MS / 1000]
+  );
+  if (result.affectedRows) {
+    console.log("amr_order_run released: con_amr_order_create is empty");
+  }
+}
+
 export function startOrder(taskId) {
-  return retryLock(() => startOrderOnce(taskId));
+  return retryLock(() => withRunRow(() => startOrderOnce(taskId)));
 }
 
 async function startOrderOnce(taskId) {
@@ -168,7 +239,7 @@ async function startOrderOnce(taskId) {
 }
 
 export function cancelOrder(taskId) {
-  return retryLock(() => cancelOrderOnce(taskId));
+  return retryLock(() => withRunRow(() => cancelOrderOnce(taskId)));
 }
 
 async function cancelOrderOnce(taskId) {

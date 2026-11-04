@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import editIcon from "@/assets/icons/pencil-square.svg";
 import saveIcon from "@/assets/icons/save.svg";
 import { ToolbarIcon } from "@/components/ToolbarIcon.jsx";
 import { listTasks } from "@/services/taskService.js";
@@ -21,7 +20,6 @@ export function AutoCondition() {
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [locked, setLocked] = useState(true);
-  const [modeEditing, setModeEditing] = useState(false);
   const [canvasWindow, setCanvasWindow] = useState(0);
   const [busy, setBusy] = useState(false);
   const saveGen = useRef(0);
@@ -68,13 +66,12 @@ export function AutoCondition() {
   function openCanvas(windowNo) {
     if (monitorRunning) return;
     setCanvasWindow(Number(windowNo) || 0);
-    setModeEditing(false);
     setLocked(false);
     refreshButtons();
   }
 
   async function save() {
-    if (monitorRunning || (locked && !modeEditing) || busy) return;
+    if (monitorRunning || locked || busy) return;
     setBusy(true);
     setError("");
     try {
@@ -82,7 +79,6 @@ export function AutoCondition() {
       if (!next) return;
       setSaved(true);
       setLocked(true);
-      setModeEditing(false);
       setCanvasWindow(0);
       setTimeout(() => setSaved(false), 1500);
     } catch (err) {
@@ -97,14 +93,8 @@ export function AutoCondition() {
       <div className="view-toolbar">
         <div>
           <h1>{t("nav.auto")}</h1>
-          <p className={saved || (locked && !modeEditing) ? undefined : "ui-hint"}>
-            {saved
-              ? t("common.saved")
-              : !locked
-                ? t("auto.editHint")
-                : modeEditing
-                  ? t("auto.modeEditHint")
-                  : t("auto.locked")}
+          <p className={saved || locked ? undefined : "ui-hint"}>
+            {saved ? t("common.saved") : !locked ? t("auto.editHint") : t("auto.locked")}
           </p>
         </div>
         <div className="toolbar-actions">
@@ -131,21 +121,7 @@ export function AutoCondition() {
             }}
             onError={(message) => setError(message)}
           />
-          {locked && !modeEditing ? (
-            <button
-              className="btn btn-ghost toolbar-icon-btn"
-              type="button"
-              disabled={monitorRunning}
-              onClick={() => {
-                if (monitorRunning) return;
-                setModeEditing(true);
-                refreshButtons();
-              }}
-            >
-              <ToolbarIcon src={editIcon} />
-              {t("common.edit")}
-            </button>
-          ) : (
+          {locked ? null : (
             <button className="btn btn-primary toolbar-icon-btn is-badge" type="button" disabled={busy} onClick={save}>
               <ToolbarIcon src={saveIcon} />
               {busy ? t("common.saving") : t("common.save")}
@@ -164,7 +140,6 @@ export function AutoCondition() {
         surfaces={surfaces}
         buttons={buttons}
         locked={locked || monitorRunning}
-        modeEditing={modeEditing && !monitorRunning}
         focusWindowNo={canvasWindow}
         onEditCanvas={openCanvas}
         onChange={(next) => {

@@ -18,6 +18,7 @@ import {
 import { getDeviceIo, listDevices } from "@/services/iotService.js";
 import { listMonitorPrograms, listMonitorOperators } from "@/services/monitorService.js";
 import { getMapVertexCodes } from "@/services/mapService.js";
+import { FilterSelect } from "@/components/FilterSelect.jsx";
 import { usePrefs } from "@/hooks/usePrefs.js";
 import { useSite } from "@/hooks/useSite.js";
 
@@ -118,18 +119,15 @@ function EndPointCodeSelect({ mapId, value, onChange }) {
 
   return (
     <>
-      <select
+      <FilterSelect
         value={value || ""}
         disabled={!validMapId || loading}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        <option value="">{placeholder}</option>
-        {options.map((code) => (
-          <option key={code} value={code}>
-            {code}
-          </option>
-        ))}
-      </select>
+        placeholder={placeholder}
+        emptyLabel={placeholder}
+        allowEmpty
+        options={options.map((code) => ({ value: code, label: code }))}
+        onChange={onChange}
+      />
       {error ? <small className="type-field-hint">{error}</small> : null}
     </>
   );
@@ -307,13 +305,13 @@ export function CountBlock({ block, onChange }) {
         <span>Count</span>
         <RemoveButton id={block.id} />
       </header>
-      <select
+      <FilterSelect
         value={payload.programId || ""}
-        draggable={false}
-        onPointerDown={(event) => event.stopPropagation()}
-        onMouseDown={(event) => event.stopPropagation()}
-        onChange={(event) => {
-          const programId = event.target.value;
+        placeholder={options.length ? t("block.countPick") : t("block.countEmpty")}
+        emptyLabel={options.length ? t("block.countPick") : t("block.countEmpty")}
+        allowEmpty
+        options={options.map((item) => ({ value: item.id, label: item.name || item.id }))}
+        onChange={(programId) => {
           const row = options.find((item) => item.id === programId);
           onChange({
             ...block,
@@ -323,14 +321,7 @@ export function CountBlock({ block, onChange }) {
             },
           });
         }}
-      >
-        <option value="">{options.length ? t("block.countPick") : t("block.countEmpty")}</option>
-        {options.map((item) => (
-          <option key={item.id} value={item.id}>
-            {item.name}
-          </option>
-        ))}
-      </select>
+      />
       {loadError ? <p className="io-device-error">{loadError}</p> : null}
     </div>
   );
@@ -381,13 +372,18 @@ export function WordLampBlock({ block, onChange }) {
         <span>Word lamp</span>
         <RemoveButton id={block.id} />
       </header>
-      <select
+      <FilterSelect
         value={payload.itemId || ""}
-        draggable={false}
-        onPointerDown={(event) => event.stopPropagation()}
-        onMouseDown={(event) => event.stopPropagation()}
-        onChange={(event) => {
-          const itemId = event.target.value;
+        placeholder={options.length ? t("block.wordlampPick") : t("block.wordlampEmpty")}
+        emptyLabel={options.length ? t("block.wordlampPick") : t("block.wordlampEmpty")}
+        allowEmpty
+        options={options.map((item) => {
+          const id = item.id || item.item_id;
+          const name = String(item.name || "").trim() || id;
+          const label = nameCounts.get(name) > 1 ? `${name} (${id})` : name;
+          return { value: id, label };
+        })}
+        onChange={(itemId) => {
           const row = options.find((item) => (item.id || item.item_id) === itemId);
           onChange({
             ...block,
@@ -398,19 +394,7 @@ export function WordLampBlock({ block, onChange }) {
             },
           });
         }}
-      >
-        <option value="">{options.length ? t("block.wordlampPick") : t("block.wordlampEmpty")}</option>
-        {options.map((item) => {
-          const id = item.id || item.item_id;
-          const name = String(item.name || "").trim() || id;
-          const label = nameCounts.get(name) > 1 ? `${name} (${id})` : name;
-          return (
-            <option key={id} value={id}>
-              {label}
-            </option>
-          );
-        })}
-      </select>
+      />
       <div className="type-details">
         <label className="type-field">
           <span>{t("block.wordlampValue")}</span>
@@ -705,26 +689,20 @@ export function IoBlock({ block, onChange, hideRemove = false, title = "IOT IO",
           <RemoveButton id={block.id} />
         </header>
       )}
-      <select
+      <FilterSelect
         className="io-device-select"
-        value={payload.deviceId}
-        draggable={false}
-        onPointerDown={(event) => event.stopPropagation()}
-        onMouseDown={(event) => event.stopPropagation()}
-        onChange={(event) => selectDevice(event.target.value)}
-      >
-        <option value="">{t("block.pickDevice")}</option>
-        {payload.deviceId && !devices.some((device) => device.id === payload.deviceId) ? (
-          <option value={payload.deviceId}>
-            {payload.deviceName || payload.deviceId} · {payload.deviceIp}
-          </option>
-        ) : null}
-        {devices.map((device) => (
-          <option key={device.id} value={device.id}>
-            {device.name} · {device.ip}
-          </option>
-        ))}
-      </select>
+        value={payload.deviceId || ""}
+        placeholder={t("block.pickDevice")}
+        emptyLabel={t("block.pickDevice")}
+        allowEmpty
+        options={[
+          ...(payload.deviceId && !devices.some((device) => device.id === payload.deviceId)
+            ? [{ value: payload.deviceId, label: `${payload.deviceName || payload.deviceId} · ${payload.deviceIp || ""}` }]
+            : []),
+          ...devices.map((device) => ({ value: device.id, label: `${device.name} · ${device.ip}` })),
+        ]}
+        onChange={selectDevice}
+      />
       {loadError ? <p className="io-device-error">{loadError}</p> : null}
 
       {payload.deviceId && !inputOnly ? (

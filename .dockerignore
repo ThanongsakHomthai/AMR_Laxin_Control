@@ -14,4 +14,5 @@ backend/data/monitor-images/*
 !backend/data/monitor-images/.gitkeep
 agent-transcripts
 .cursor
+.kilo
 *.md

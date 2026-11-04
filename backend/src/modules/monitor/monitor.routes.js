@@ -7,6 +7,7 @@ monitorRouter.get("/", controller.get);
 monitorRouter.put("/", controller.save);
 monitorRouter.get("/windows", controller.listWindows);
 monitorRouter.get("/con-window-status", controller.listConWindowStatus);
+monitorRouter.get("/console-logs", controller.listConsoleLogs);
 monitorRouter.patch("/auto-status", controller.setAutoStatus);
 monitorRouter.get("/programs", controller.listPrograms);
 monitorRouter.get("/operators", controller.listOperators);

@@ -1128,7 +1128,8 @@ async function updateAmrOrderRunAutoStatusesNow(updates = []) {
       window_name: String(item?.window_name || "").trim().slice(0, 64),
       status: String(item?.status ?? "").trim() === "3" ? "3" : "1",
     }))
-    .filter((item) => item.window_name);
+    .filter((item) => item.window_name)
+    .sort((a, b) => a.window_name.localeCompare(b.window_name));
   if (!rows.length) return 0;
   const db = await getPool();
   const cases = rows.map(() => "WHEN window_name = ? THEN ?").join(" ");
@@ -1480,6 +1481,28 @@ export async function listConWindowStatus(filters = {}) {
   }
 }
 
+export async function listConAmrBatteryStatus(amrIds) {
+  const ids = [...new Set((amrIds || []).map((id) => String(id || "").trim().slice(0, 64)).filter(Boolean))];
+  if (!ids.length) return [];
+  const db = await getPool();
+  if (!(await tableExists(db, "con_amr_battery_status"))) return [];
+  const placeholders = ids.map(() => "?").join(", ");
+  try {
+    const [rows] = await db.query(
+      `SELECT DISTINCT amr_id
+       FROM con_amr_battery_status
+       WHERE amr_id IN (${placeholders}) AND status = 3`,
+      ids
+    );
+    return (rows || []).map((row) => ({
+      amrId: String(row.amr_id ?? "").trim(),
+      status: "3",
+    }));
+  } catch {
+    return [];
+  }
+}
+
 export async function listConWindowStatusByAmr(amrId) {
   const id = String(amrId || "").trim().slice(0, 32);
   if (!id) return [];
@@ -1504,4 +1527,47 @@ export async function listConWindowStatusByAmrIds(amrIds) {
   } catch {
     return [];
   }
+}
+
+function consoleLogTime(value) {
+  if (!value) return "";
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString();
+}
+
+export async function listConsoleLogWindows() {
+  const db = await getPool();
+  if (!(await tableExists(db, "con_amr_console_logs"))) return [];
+  const [rows] = await db.query(
+    `SELECT DISTINCT window_key AS name
+     FROM con_amr_console_logs
+     WHERE window_key IS NOT NULL AND TRIM(window_key) <> ''
+     ORDER BY window_key ASC`
+  );
+  return (rows || []).map((row) => String(row.name || "").trim()).filter(Boolean);
+}
+
+export async function listConsoleLogsByWindow(windowKey, limit = 10) {
+  const key = String(windowKey || "").trim().slice(0, 64);
+  const cap = Math.min(400, Math.max(1, Math.round(Number(limit) || 10)));
+  if (!key) return [];
+  const db = await getPool();
+  if (!(await tableExists(db, "con_amr_console_logs"))) return [];
+  const [rows] = await db.query(
+    `SELECT id, window_key, window_name, kind, source, message, created_at
+     FROM con_amr_console_logs
+     WHERE window_key = ?
+     ORDER BY id DESC
+     LIMIT ${cap}`,
+    [key]
+  );
+  return (rows || []).map((row) => ({
+    id: Number(row.id) || 0,
+    windowKey: String(row.window_key || "").trim(),
+    windowName: String(row.window_name || "").trim(),
+    kind: String(row.kind || "").trim(),
+    source: String(row.source || "").trim(),
+    message: String(row.message || ""),
+    createdAt: consoleLogTime(row.created_at),
+  }));
 }

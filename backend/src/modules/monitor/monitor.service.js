@@ -5,7 +5,7 @@ import { mkdir, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { getAmrUiOperatorStatuses, listAmrIotStatusIo, listAmrOrderRunAuto, listAmrPictures, listAmrUiOperators, listConWindowStatus, listConWindowStatusByAmr, listConWindowStatusByAmrIds, resetAmrUiOperatorStatuses, saveAmrUiOperator, setAllAmrOrderRunAutoStatus, syncConAmrNumericToOperator, updateAmrUiOperatorStatus, updateAmrUiOperatorStatusValue, upsertAmrPicture, deleteAmrPicture } from "../../db/mysql.js";
+import { getAmrUiOperatorStatuses, listAmrIotStatusIo, listAmrOrderRunAuto, listAmrPictures, listAmrUiOperators, listConsoleLogWindows, listConsoleLogsByWindow, listConWindowStatus, listConAmrBatteryStatus, listConWindowStatusByAmrIds, resetAmrUiOperatorStatuses, saveAmrUiOperator, setAllAmrOrderRunAutoStatus, syncConAmrNumericToOperator, updateAmrUiOperatorStatus, updateAmrUiOperatorStatusValue, upsertAmrPicture, deleteAmrPicture } from "../../db/mysql.js";
 import { getMapVertexes } from "../rcs/rcs.service.js";
 import { getAmrLoadStatus, listAmrRawData } from "../rcs/amrRawData.service.js";
 import { listStatus as listHeartbeat } from "../heartbeat/heartbeat.service.js";
@@ -33,7 +33,23 @@ const store = createJsonStore(path.resolve(__dirname, "../../../data/monitor.jso
   board: { w: 960, h: 640, custom: false, showPointLabels: true },
 });
 
-const DEFAULT_BOARD = { w: 960, h: 640, custom: false, showPointLabels: true };
+const DEFAULT_BOARD = {
+  w: 960,
+  h: 640,
+  custom: false,
+  showPointLabels: true,
+  showFrame: true,
+  cropMinX: null,
+  cropMaxX: null,
+  cropMinY: null,
+  cropMaxY: null,
+};
+
+function sanitizeCrop(value) {
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
 
 function sanitizeBoard(input = {}) {
   const w = Math.round(Number(input?.w ?? input?.width));
@@ -43,6 +59,11 @@ function sanitizeBoard(input = {}) {
     h: Number.isFinite(h) ? Math.min(3000, Math.max(320, h)) : DEFAULT_BOARD.h,
     custom: Boolean(input?.custom),
     showPointLabels: input?.showPointLabels !== false && input?.show_point_labels !== false,
+    showFrame: input?.showFrame !== false && input?.show_frame !== false,
+    cropMinX: sanitizeCrop(input?.cropMinX ?? input?.crop_min_x),
+    cropMaxX: sanitizeCrop(input?.cropMaxX ?? input?.crop_max_x),
+    cropMinY: sanitizeCrop(input?.cropMinY ?? input?.crop_min_y),
+    cropMaxY: sanitizeCrop(input?.cropMaxY ?? input?.crop_max_y),
   };
 }
 
@@ -85,6 +106,8 @@ const KINDS = new Set([
   "ellipse",
   "arrow",
   "note",
+  "map",
+  "windowlog",
 ]);
 
 function isDrawKind(kind) {
@@ -253,24 +276,9 @@ function isBindKind(kind) {
 }
 
 function sanitizeName(item, kind) {
-  if (kind === "numeric" && (String(item?.mode || "").trim() === "program" || String(item?.mode || "").trim() === "programs" || Boolean(item?.asProgram ?? item?.as_program))) {
-    return String(item?.programName || item?.program_name || item?.name || "").trim().slice(0, 64);
-  }
-  if (isBindKind(kind)) {
-    if (kind === "lamp" && (String(item?.mode || "").trim() === "window" || String(item?.amrId || item?.amr_id || "").trim())) {
-      return String(item?.amrId || item?.amr_id || item?.name || "").trim().slice(0, 64);
-    }
-    const windowName = String(item?.windowName || item?.window_name || "").trim();
-    if (String(item?.mode || "").trim() === "window" || windowName) {
-      return windowName.slice(0, 64);
-    }
-    return String(item?.ioCode || item?.io_code || item?.name || "").trim().slice(0, 64);
-  }
   const raw = String(item?.name ?? "").trim().slice(0, 64);
   if (raw) return raw;
   if (kind !== "button") return "";
-  const fromText = String(item?.text ?? "").trim().slice(0, 64);
-  if (fromText) return fromText;
   return `BTN_${String(item?.id || randomUUID()).replace(/-/g, "").slice(0, 8)}`;
 }
 
@@ -424,6 +432,60 @@ function sanitizeRotation(value) {
   return next;
 }
 
+function sanitizeFontSize(value) {
+  const size = Math.round(Number(value));
+  if (!Number.isFinite(size) || size < 8) return 13;
+  return Math.min(96, size);
+}
+
+function sanitizeMapFontSize(value) {
+  const size = Math.round(Number(value));
+  if (!Number.isFinite(size) || size < 8) return 12;
+  return Math.min(96, size);
+}
+
+function sanitizeOptionalFontSize(value) {
+  if (value == null || value === "" || Number(value) === 0) return 0;
+  const size = Math.round(Number(value));
+  if (!Number.isFinite(size) || size < 8) return 0;
+  return Math.min(96, size);
+}
+
+function sanitizeFontBold(value) {
+  const n = Math.round(Number(value));
+  return n === 1 || n === 2 ? n : 0;
+}
+
+function sanitizeFontAlign(value) {
+  const align = String(value || "").trim();
+  return align === "left" || align === "center" || align === "right" ? align : "";
+}
+
+function sanitizeFontFamily(value) {
+  const family = String(value || "").trim();
+  return family === "sans" || family === "serif" || family === "mono" ? family : "";
+}
+
+function sanitizeFontTracking(value) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n) || n === 0) return 0;
+  return Math.min(16, Math.max(-4, n));
+}
+
+function sanitizeFontLeading(value) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n) || n < 80) return 0;
+  return Math.min(220, n);
+}
+
+function sanitizeOptionalColor(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw || raw.toLowerCase() === "none") return "";
+  if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(raw)) return raw;
+  if (/^rgba?\([^)]+\)$/.test(raw)) return raw.slice(0, 64);
+  return "";
+}
+
 function sanitizeDateFormat(value) {
   const id = String(value || "").trim();
   const allowed = new Set(["stack", "hms", "hm", "dmy", "dmy4", "hm_dmy", "hms_dmy", "dmy_hm", "dmy_hms", "hms_dmy4"]);
@@ -440,7 +502,7 @@ function sanitizeRadius(kind, value) {
 
 function sanitizeColor(value, fallback) {
   const raw = String(value ?? "").trim();
-  if (raw === "transparent") return "transparent";
+  if (raw === "transparent" || raw.toLowerCase() === "none") return "transparent";
   if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(raw)) return raw;
   if (/^rgba?\([^)]+\)$/.test(raw)) return raw.slice(0, 64);
   return fallback;
@@ -451,6 +513,7 @@ function defaultFillColor(kind) {
   if (kind === "line") return "#94a3b8";
   if (kind === "note") return "#3d3420";
   if (kind === "rect" || kind === "ellipse") return "rgba(94, 234, 212, 0.12)";
+  if (kind === "windowlog") return "#101820";
   return "transparent";
 }
 
@@ -459,6 +522,7 @@ function defaultBorderColor(kind) {
   if (kind === "line" || kind === "pen" || kind === "arrow") return "transparent";
   if (kind === "rect" || kind === "ellipse" || kind === "note") return "#5eead4";
   if (kind === "lamp" || kind === "image") return "#64748b";
+  if (kind === "windowlog") return "#5eead4";
   return "transparent";
 }
 
@@ -466,6 +530,24 @@ function defaultFrontColor(kind) {
   if (kind === "datetime" || kind === "numeric" || isDrawKind(kind)) return "#5eead4";
   if (kind === "line") return "#94a3b8";
   return "#e8eef7";
+}
+
+function sanitizeImageAmount(value, fallback, min, max) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function imageAdjustOf(item) {
+  return {
+    imageBlur: sanitizeImageAmount(item?.imageBlur ?? item?.image_blur, 0, 0, 24),
+    imageSharp: sanitizeImageAmount(item?.imageSharp ?? item?.image_sharp, 0, 0, 100),
+    imageBright: sanitizeImageAmount(item?.imageBright ?? item?.image_bright, 100, 0, 200),
+    imageContrast: sanitizeImageAmount(item?.imageContrast ?? item?.image_contrast, 100, 0, 200),
+    imageSaturate: sanitizeImageAmount(item?.imageSaturate ?? item?.image_saturate, 100, 0, 200),
+    imageFade: sanitizeImageAmount(item?.imageFade ?? item?.image_fade, 100, 0, 100),
+    imageGray: sanitizeImageAmount(item?.imageGray ?? item?.image_gray, 0, 0, 100),
+  };
 }
 
 function sanitizeWidget(item) {
@@ -494,11 +576,13 @@ function sanitizeWidget(item) {
             : "";
   const lamp = sanitizeLampBind(item, kind);
   const windowName =
-    kind === "lamp" && mode === "window"
-      ? ""
-      : isBindKind(kind) && mode === "window"
-        ? String(item?.windowName || item?.window_name || "").trim().slice(0, 64)
-        : "";
+    kind === "windowlog"
+      ? String(item?.windowName || item?.window_name || "").trim().slice(0, 191)
+      : kind === "lamp" && mode === "window"
+        ? ""
+        : isBindKind(kind) && mode === "window"
+          ? String(item?.windowName || item?.window_name || "").trim().slice(0, 64)
+          : "";
   const positionName =
     isBindKind(kind) && mode === "position"
       ? String(item?.positionName || item?.position_name || "").trim().slice(0, 128)
@@ -507,7 +591,25 @@ function sanitizeWidget(item) {
   const checkLiftStatus = checkLift
     ? sanitizeCheckLiftStatus(item?.checkLiftStatus ?? item?.check_lift_status)
     : "";
-  const hideIds = kind === "button" && mode === "hidden" ? sanitizeHideIds(item?.hideIds ?? item?.hide_ids) : [];
+  const legacy = kind === "button" && mode === "hidden" ? sanitizeHideIds(item?.hideIds ?? item?.hide_ids) : [];
+  const hasSplit =
+    kind === "button" &&
+    mode === "hidden" &&
+    (item?.hideIdsOn != null || item?.hideIdsOff != null || item?.hide_ids_on != null || item?.hide_ids_off != null);
+  const hideWhenOn =
+    kind === "button" && mode === "hidden" && String(item?.hideWhen ?? item?.hide_when ?? "").trim().toLowerCase() === "on";
+  const hideIdsOn = hasSplit
+    ? sanitizeHideIds(item?.hideIdsOn ?? item?.hide_ids_on)
+    : hideWhenOn
+      ? legacy
+      : [];
+  const hideIdsOff = hasSplit
+    ? sanitizeHideIds(item?.hideIdsOff ?? item?.hide_ids_off)
+    : hideWhenOn
+      ? []
+      : legacy;
+  const hideIds = [...new Set([...hideIdsOn, ...hideIdsOff])];
+  const hideWhen = hideWhenOn ? "on" : "off";
   const setWordId =
     kind === "button" && mode === "set"
       ? String(item?.setWordId || item?.set_word_id || "").trim().slice(0, 64)
@@ -522,6 +624,7 @@ function sanitizeWidget(item) {
   const boundOff = mode === "window" || mode === "program" || mode === "position";
   return {
     id: String(item?.id || randomUUID()),
+    groupId: String(item?.groupId || item?.group_id || "").trim().slice(0, 64),
     kind,
     name: sanitizeName(item, kind),
     x: Number.isFinite(x) ? x : 40,
@@ -529,6 +632,11 @@ function sanitizeWidget(item) {
     w: Number.isFinite(w) && w > 0 ? w : 80,
     h: Number.isFinite(h) && h > 0 ? h : 32,
     text: String(item?.text ?? "").slice(0, 200),
+    nameOn: kind === "button" ? String(item?.nameOn ?? item?.name_on ?? "").trim().slice(0, 80) : "",
+    nameOff: kind === "button" ? String(item?.nameOff ?? item?.name_off ?? "").trim().slice(0, 80) : "",
+    imageOn: kind === "button" ? sanitizeImageSrc(item?.imageOn ?? item?.image_on) : "",
+    imageOff: kind === "button" ? sanitizeImageSrc(item?.imageOff ?? item?.image_off) : "",
+    fillOn: kind === "button" ? sanitizeColor(item?.fillOn ?? item?.fill_on ?? "", "") : "",
     imageSrc:
       kind === "image" || kind === "button" || isCommandKind(kind) || isStartStopKind(kind)
         ? sanitizeImageSrc(item?.imageSrc ?? item?.image_src)
@@ -545,6 +653,9 @@ function sanitizeWidget(item) {
     checkLift,
     checkLiftStatus,
     hideIds,
+    hideIdsOn,
+    hideIdsOff,
+    hideWhen,
     setWordId,
     setValue,
     hiddenButtonId:
@@ -570,6 +681,21 @@ function sanitizeWidget(item) {
     fillColor: sanitizeColor(item?.fillColor, defaultFillColor(kind)),
     borderColor: sanitizeColor(item?.borderColor, defaultBorderColor(kind)),
     frontColor: sanitizeColor(item?.frontColor ?? item?.textColor, defaultFrontColor(kind)),
+    fontSize:
+      kind === "text"
+        ? sanitizeFontSize(item?.fontSize ?? item?.font_size)
+        : kind === "map"
+          ? sanitizeMapFontSize(item?.fontSize ?? item?.font_size)
+          : sanitizeOptionalFontSize(item?.fontSize ?? item?.font_size),
+    fontBold: sanitizeFontBold(item?.fontBold ?? item?.font_bold),
+    fontItalic: Boolean(item?.fontItalic ?? item?.font_italic),
+    fontUnderline: Boolean(item?.fontUnderline ?? item?.font_underline),
+    fontStrike: Boolean(item?.fontStrike ?? item?.font_strike),
+    fontUpper: Boolean(item?.fontUpper ?? item?.font_upper),
+    fontAlign: sanitizeFontAlign(item?.fontAlign ?? item?.font_align),
+    fontFamily: sanitizeFontFamily(item?.fontFamily ?? item?.font_family),
+    fontTracking: sanitizeFontTracking(item?.fontTracking ?? item?.font_tracking),
+    fontLeading: sanitizeFontLeading(item?.fontLeading ?? item?.font_leading),
     dateFormat: kind === "datetime" ? sanitizeDateFormat(item?.dateFormat ?? item?.date_format) : "",
     points: sanitizeDrawPoints(kind, item?.points),
     strokeWidth: sanitizeStrokeWidth(kind, item?.strokeWidth ?? item?.stroke_width),
@@ -579,6 +705,19 @@ function sanitizeWidget(item) {
         : kind === "lamp" && mode === "window"
           ? sanitizeOptionalAmrId(item?.amrId ?? item?.amr_id)
           : "",
+    cropMinX: kind === "map" ? sanitizeCrop(item?.cropMinX ?? item?.crop_min_x) : null,
+    cropMaxX: kind === "map" ? sanitizeCrop(item?.cropMaxX ?? item?.crop_max_x) : null,
+    cropMinY: kind === "map" ? sanitizeCrop(item?.cropMinY ?? item?.crop_min_y) : null,
+    cropMaxY: kind === "map" ? sanitizeCrop(item?.cropMaxY ?? item?.crop_max_y) : null,
+    showPointLabels: kind === "map" ? item?.showPointLabels !== false && item?.show_point_labels !== false : false,
+    ...(kind === "map"
+      ? {
+          showMapName: item?.showMapName !== false && item?.show_map_name !== false,
+          showFrame: item?.showFrame !== false && item?.show_frame !== false,
+          mapTitleColor: sanitizeOptionalColor(item?.mapTitleColor ?? item?.map_title_color),
+        }
+      : {}),
+    ...(kind === "image" ? imageAdjustOf(item) : {}),
   };
 }
 
@@ -615,6 +754,16 @@ export async function get() {
   if (!running) {
     return { widgets, running: false, board };
   }
+  let sharedRaw = null;
+  function loadAmrRaw() {
+    if (!sharedRaw) {
+      sharedRaw = listAmrRawData().catch((err) => {
+        sharedRaw = null;
+        throw err;
+      });
+    }
+    return sharedRaw;
+  }
   try {
     const statuses = await getAmrUiOperatorStatuses(widgets.map((widget) => widget.id));
     for (const widget of widgets) {
@@ -650,7 +799,7 @@ export async function get() {
       (widget) => isBindKind(widget.kind) && widget.mode === "position" && String(widget.positionName || "").trim()
     );
     if (hasPositionLamp) {
-      const raw = await listAmrRawData();
+      const raw = await loadAmrRaw();
       const amrs = Array.isArray(raw?.amrs) ? raw.amrs : [];
       for (const widget of widgets) {
         if (!isBindKind(widget.kind) || widget.mode !== "position") continue;
@@ -705,12 +854,30 @@ export async function get() {
   try {
     const monitors = widgets.filter((widget) => widget.kind === "amrmonitor");
     if (monitors.length) {
-      const raw = await listAmrRawData();
+      const monitorAmrId = (widget) => String(widget.amrId || "1").trim().slice(0, 32);
+      const windowIds = [
+        ...new Set(monitors.filter((widget) => widget.showWindowStatus).map(monitorAmrId).filter(Boolean)),
+      ];
+      const [raw, batteryRows, windowRows] = await Promise.all([
+        loadAmrRaw(),
+        listConAmrBatteryStatus(monitors.map((widget) => widget.amrId || "1")),
+        windowIds.length ? listConWindowStatusByAmrIds(windowIds) : Promise.resolve([]),
+      ]);
       const amrs = Array.isArray(raw?.amrs) ? raw.amrs : [];
+      const chargingIds = new Set(
+        batteryRows.filter((row) => row.status === "3" || Number(row.status) === 3).map((row) => row.amrId)
+      );
+      const windowsByAmr = new Map();
+      for (const row of windowRows) {
+        const key = String(row.amrId || "").trim();
+        const bucket = windowsByAmr.get(key);
+        if (bucket) bucket.push(row);
+        else windowsByAmr.set(key, [row]);
+      }
       for (const widget of monitors) {
-        const amr =
-          amrs.find((item) => String(item.id) === String(widget.amrId || "1")) ||
-          (amrs.length === 1 ? amrs[0] : null);
+        const wanted = String(widget.amrId || "1").trim();
+        const amr = amrs.find((item) => String(item.id) === wanted) || null;
+        widget.offline = !amr;
         widget.live = amr
           ? {
               amrId: amr.id,
@@ -725,11 +892,8 @@ export async function get() {
               positionName: amr.positionName,
             }
           : null;
-        if (widget.showWindowStatus) {
-          widget.windowRows = await listConWindowStatusByAmr(widget.amrId || "1");
-        } else {
-          widget.windowRows = [];
-        }
+        widget.charging = Boolean(amr) && chargingIds.has(wanted);
+        widget.windowRows = widget.showWindowStatus ? windowsByAmr.get(monitorAmrId(widget)) || [] : [];
       }
     }
   } catch {
@@ -766,7 +930,7 @@ function operatorName(widget) {
   if (widget.kind === "numeric" && (widget.mode === "program" || widget.asProgram || widget.mode === "programs")) {
     return String(widget.programName || widget.name || widget.kind).trim();
   }
-  if (widget.kind === "button") return String(widget.name || widget.text || widget.kind).trim();
+  if (widget.kind === "button") return String(widget.name || widget.kind).trim();
   if (isBindKind(widget.kind)) {
     if (widget.kind === "lamp" && widget.mode === "window") {
       return String(widget.amrId || widget.name || widget.kind).trim();
@@ -775,7 +939,7 @@ function operatorName(widget) {
     if (widget.mode === "position") return String(widget.positionName || widget.name || widget.kind).trim();
     return String(widget.ioCode || widget.ioName || widget.name || widget.kind).trim();
   }
-  return String(widget.text || widget.kind).trim();
+  return String(widget.name || widget.text || widget.kind).trim();
 }
 
 async function buildOperatorRows(widgets, { includeMap = false } = {}) {
@@ -904,14 +1068,6 @@ async function setStatusNow(input = {}) {
     wordlamp = { id: target.id, wordStatus: value };
   }
   await updateAmrUiOperatorStatus(itemId, on);
-  if (widget.mode === "hidden") {
-    try {
-      const auto = await import("../autoCondition/autoCondition.service.js");
-      await auto.applyMaModeRunStatuses({ others: "leave" });
-    } catch {
-      /* M/A window bind optional */
-    }
-  }
   return {
     item_id: itemId,
     name: widget.name,
@@ -993,6 +1149,40 @@ export async function listWindows() {
   } catch {
     return [];
   }
+}
+
+function queryNames(value) {
+  const list = Array.isArray(value) ? value : value == null || value === "" ? [] : [value];
+  const seen = new Set();
+  const names = [];
+  for (const item of list) {
+    const name = String(item || "").trim().slice(0, 191);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+  }
+  return names;
+}
+
+export async function listConsoleLogs(query = {}) {
+  const requested = queryNames(query.window);
+  const full = new Set(queryNames(query.full));
+  const logs = {};
+  if (!requested.length) {
+    try {
+      return { windows: await listConsoleLogWindows(), logs };
+    } catch {
+      return { windows: [], logs };
+    }
+  }
+  for (const name of requested) {
+    try {
+      logs[name] = await listConsoleLogsByWindow(name, full.has(name) ? 400 : 10);
+    } catch {
+      logs[name] = [];
+    }
+  }
+  return { logs };
 }
 
 export async function listConWindowStatusRows(query = {}) {
@@ -1077,7 +1267,7 @@ async function syncRunNow(running) {
     const auto = await import("../autoCondition/autoCondition.service.js");
     await auto.applyMaModeRunStatuses({ others: "run" });
   } catch (err) {
-    console.error("apply M/A run statuses failed:", err?.message || err);
+    console.error("apply auto window run statuses failed:", err?.message || err);
     try {
       await setAllAmrOrderRunAutoStatus("3");
     } catch {

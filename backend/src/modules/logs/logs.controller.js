@@ -15,3 +15,29 @@ export async function listBattery(req, res, next) {
     next(err);
   }
 }
+
+export async function exportOrders(req, res, next) {
+  try {
+    await logsService.writeOrderCsv(res, req.query || {});
+    res.end();
+  } catch (err) {
+    if (res.headersSent) {
+      res.end();
+      return;
+    }
+    next(err);
+  }
+}
+
+export async function exportBattery(req, res, next) {
+  try {
+    await logsService.writeBatteryCsv(res, req.query || {});
+    res.end();
+  } catch (err) {
+    if (res.headersSent) {
+      res.end();
+      return;
+    }
+    next(err);
+  }
+}

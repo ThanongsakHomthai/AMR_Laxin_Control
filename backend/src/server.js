@@ -18,6 +18,7 @@ import { logsRouter } from "./modules/logs/logs.routes.js";
 import { settingsRouter } from "./modules/settings/settings.routes.js";
 import { syncToDatabase as syncTasksToDatabase } from "./modules/tasks/tasks.service.js";
 import { startAmrRawDataPoller } from "./modules/rcs/rcs.service.js";
+import { startOrderCreateWatcher } from "./modules/orders/orders.service.js";
 
 const app = express();
 
@@ -71,12 +72,18 @@ async function connectDatabase() {
     await getPool();
     await getAppSettingsMap();
     console.log(`MySQL connected (${env.db.host}:${env.db.port}/${env.db.database})`);
-    const synced = await syncTasksToDatabase();
-    console.log(`task cards synced (${synced})`);
-    startAmrRawDataPoller(1000);
   } catch (err) {
     console.error("MySQL connection failed:", err.message);
+    return;
   }
+  try {
+    const synced = await syncTasksToDatabase();
+    console.log(`task cards synced (${synced})`);
+  } catch (err) {
+    console.error("task sync failed:", err.message);
+  }
+  startAmrRawDataPoller(1000);
+  startOrderCreateWatcher(1000);
 }
 
 function boot() {

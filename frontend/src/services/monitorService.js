@@ -43,6 +43,18 @@ export function listMonitorWindows() {
   return api(API_PATHS.monitorWindows);
 }
 
+export function listMonitorConsoleLogs(query = {}) {
+  const params = new URLSearchParams();
+  for (const name of query.windows || []) {
+    if (name) params.append("window", name);
+  }
+  for (const name of query.full || []) {
+    if (name) params.append("full", name);
+  }
+  const suffix = params.toString();
+  return api(API_PATHS.monitorConsoleLogs + (suffix ? `?${suffix}` : ""));
+}
+
 export function listMonitorConWindowStatus(query = {}) {
   const params = new URLSearchParams();
   if (query.window) params.set("window", query.window);

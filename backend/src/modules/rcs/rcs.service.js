@@ -573,12 +573,62 @@ export async function fetchOnlineAmrFromRcs() {
   return onlineAmrInflight;
 }
 
-export async function getOnlineAmr() {
+function storedAmrHasPosition(item) {
+  return Number.isFinite(Number(item?.x)) && Number.isFinite(Number(item?.y));
+}
+
+const RAW_READ_MAX_AGE_MS = 1500;
+
+async function storedSnapshotIsCurrent() {
+  const fresh = await getAmrRawDataFreshnessMs();
+  if (!fresh.count || fresh.ageMs == null) return false;
+  return fresh.ageMs <= RAW_READ_MAX_AGE_MS;
+}
+
+async function rememberOnlineAmr(amrs) {
   try {
-    return await listAmrRawData();
+    await upsertAmrRawData(amrs);
+    return true;
+  } catch (err) {
+    console.warn("amr_raw_data store failed:", err.message);
+    return false;
+  }
+}
+
+export async function getOnlineAmr() {
+  let stored = null;
+  try {
+    if (await storedSnapshotIsCurrent()) {
+      stored = await listAmrRawData();
+      const amrs = Array.isArray(stored?.amrs) ? stored.amrs : [];
+      if (amrs.some(storedAmrHasPosition)) return stored;
+    }
   } catch (err) {
     console.warn("amr_raw_data read failed, fallback RCS:", err.message);
-    return fetchOnlineAmrFromRcs();
+  }
+  try {
+    const live = await fetchOnlineAmrFromRcs();
+    const amrs = Array.isArray(live?.amrs) ? live.amrs : [];
+    const saved = await rememberOnlineAmr(amrs);
+    if (saved && amrs.some(storedAmrHasPosition)) {
+      try {
+        const next = await listAmrRawData();
+        if (Array.isArray(next?.amrs) && next.amrs.some(storedAmrHasPosition)) return next;
+      } catch (err) {
+        console.warn("amr_raw_data reread failed:", err.message);
+      }
+    }
+    return live;
+  } catch (err) {
+    if (!stored) {
+      try {
+        stored = await listAmrRawData();
+      } catch {
+        /* keep the RCS error */
+      }
+    }
+    if (Array.isArray(stored?.amrs) && stored.amrs.length) return stored;
+    throw err;
   }
 }
 

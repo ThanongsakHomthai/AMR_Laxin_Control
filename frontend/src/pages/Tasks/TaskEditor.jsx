@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import backIcon from "@/assets/icons/arrow-left.svg";
 import saveIcon from "@/assets/icons/save.svg";
 import { ToolbarIcon } from "@/components/ToolbarIcon.jsx";
@@ -10,18 +10,20 @@ import { BlockWorkspace } from "@/components/tasks/BlockWorkspace.jsx";
 import { ROUTES } from "@/constants/config.js";
 import { useMonitorRunning } from "@/hooks/useMonitorRunning.js";
 import { usePrefs } from "@/hooks/usePrefs.js";
+import { readTaskFocus, writeTaskFocus } from "@/utils/pager.js";
 
 export function TaskEditor() {
   const { t } = usePrefs();
   const monitorRunning = useMonitorRunning();
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const [task, setTask] = useState(null);
   const [error, setError] = useState("");
-  const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [locked, setLocked] = useState(false);
   const [lockReason, setLockReason] = useState("");
+  const [saveError, setSaveError] = useState("");
 
   useEffect(() => {
     Promise.all([getTask(id), getActiveOrder()])
@@ -40,15 +42,25 @@ export function TaskEditor() {
       .catch((err) => setError(err.message));
   }, [id, t]);
 
+  function listState(savedId = "") {
+    const page = Number(location.state?.taskPage) || readTaskFocus().page || 1;
+    if (savedId) writeTaskFocus({ page, savedId });
+    return savedId ? { taskPage: page, savedId } : { taskPage: page };
+  }
+
+  function backToList() {
+    navigate(ROUTES.tasks, { state: listState() });
+  }
+
   async function save() {
     if (!task || locked || monitorRunning || busy) return;
     setBusy(true);
+    setSaveError("");
     try {
-      const next = await updateTask(id, { name: task.name, blocks: task.blocks });
-      setTask(next);
-      setSaved(true);
-      setTimeout(() => setSaved(false), 1500);
-    } finally {
+      await updateTask(id, { name: task.name, blocks: task.blocks });
+      navigate(ROUTES.tasks, { state: listState(id) });
+    } catch (err) {
+      setSaveError(err.message);
       setBusy(false);
     }
   }
@@ -61,7 +73,7 @@ export function TaskEditor() {
             <h1>{t("editor.missing")}</h1>
             <p>{error}</p>
           </div>
-          <button className="btn btn-ghost toolbar-icon-btn" type="button" onClick={() => navigate(ROUTES.tasks)}>
+          <button className="btn btn-ghost toolbar-icon-btn" type="button" onClick={backToList}>
             <ToolbarIcon src={backIcon} />
             {t("editor.backList")}
           </button>
@@ -83,7 +95,9 @@ export function TaskEditor() {
       <div className="view-toolbar">
         <div>
           <h1>{t("editor.title")}</h1>
-          <p className={locked ? undefined : "ui-hint"}>{locked ? lockReason : t("editor.hint")}</p>
+          <p className={saveError || locked ? undefined : "ui-hint"}>
+            {saveError || (locked ? lockReason : t("editor.hint"))}
+          </p>
         </div>
         <div className="toolbar-actions">
           <input
@@ -92,13 +106,13 @@ export function TaskEditor() {
             disabled={locked}
             onChange={(event) => setTask({ ...task, name: event.target.value })}
           />
-          <button className="btn btn-ghost toolbar-icon-btn" type="button" onClick={() => navigate(ROUTES.tasks)}>
+          <button className="btn btn-ghost toolbar-icon-btn" type="button" onClick={backToList}>
             <ToolbarIcon src={backIcon} />
             {t("common.back")}
           </button>
           <button className="btn btn-primary toolbar-icon-btn is-badge" type="button" onClick={save} disabled={locked || busy}>
             <ToolbarIcon src={saveIcon} />
-            {busy ? t("common.saving") : saved ? t("common.saved") : t("common.save")}
+            {busy ? t("common.saving") : t("common.save")}
           </button>
         </div>
       </div>

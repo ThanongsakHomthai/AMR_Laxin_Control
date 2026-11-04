@@ -84,7 +84,8 @@ export async function upsertAmrRawData(amrs = []) {
         unFinishRoute: asJsonText(item?.unFinishRoute),
       };
     })
-    .filter(Boolean);
+    .filter(Boolean)
+    .sort((a, b) => a.amrId.localeCompare(b.amrId));
 
   const db = await getPool();
   if (!list.length) {
@@ -109,41 +110,49 @@ export async function upsertAmrRawData(amrs = []) {
 
   const ids = list.map((row) => row.amrId);
   const placeholders = ids.map(() => "?").join(", ");
-  const conn = await db.getConnection();
-  try {
-    await conn.beginTransaction();
-    await conn.query(
-      `INSERT INTO amr_raw_data
-        (amr_id, amr_name, x, y, theta, battery_percentile, status, task_chain_id, load_status, position_name, position, un_finish_route)
-       VALUES ?
-       ON DUPLICATE KEY UPDATE
-        amr_name = VALUES(amr_name),
-        x = VALUES(x),
-        y = VALUES(y),
-        theta = VALUES(theta),
-        battery_percentile = VALUES(battery_percentile),
-        status = VALUES(status),
-        task_chain_id = VALUES(task_chain_id),
-        load_status = VALUES(load_status),
-        position_name = VALUES(position_name),
-        position = VALUES(position),
-        un_finish_route = VALUES(un_finish_route),
-        updated_at = CURRENT_TIMESTAMP`,
-      [values]
-    );
-    await conn.query(`DELETE FROM amr_raw_data WHERE amr_id NOT IN (${placeholders})`, ids);
-    await conn.commit();
-    return list.length;
-  } catch (err) {
+  let last = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const conn = await db.getConnection();
     try {
-      await conn.rollback();
-    } catch {
-      /* ignore rollback errors */
+      await conn.beginTransaction();
+      await conn.query(
+        `INSERT INTO amr_raw_data
+          (amr_id, amr_name, x, y, theta, battery_percentile, status, task_chain_id, load_status, position_name, position, un_finish_route)
+         VALUES ?
+         ON DUPLICATE KEY UPDATE
+          amr_name = VALUES(amr_name),
+          x = VALUES(x),
+          y = VALUES(y),
+          theta = VALUES(theta),
+          battery_percentile = VALUES(battery_percentile),
+          status = VALUES(status),
+          task_chain_id = VALUES(task_chain_id),
+          load_status = VALUES(load_status),
+          position_name = VALUES(position_name),
+          position = VALUES(position),
+          un_finish_route = VALUES(un_finish_route),
+          updated_at = CURRENT_TIMESTAMP`,
+        [values]
+      );
+      await conn.query(`DELETE FROM amr_raw_data WHERE amr_id NOT IN (${placeholders})`, ids);
+      await conn.commit();
+      return list.length;
+    } catch (err) {
+      try {
+        await conn.rollback();
+      } catch {
+        /* ignore rollback errors */
+      }
+      last = err;
+      const errno = Number(err?.errno);
+      const code = String(err?.code || "");
+      const retryable = errno === 1213 || errno === 1205 || code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT";
+      if (!retryable || attempt === 2) throw err;
+    } finally {
+      conn.release();
     }
-    throw err;
-  } finally {
-    conn.release();
   }
+  throw last;
 }
 
 export async function getAmrLoadStatus(amrId) {

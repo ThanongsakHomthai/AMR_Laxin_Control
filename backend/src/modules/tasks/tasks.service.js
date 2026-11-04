@@ -246,6 +246,20 @@ export function getById(id) {
   return { ...task, blocks: sanitizeBlocks(task.blocks) };
 }
 
+function sanitizeCardColor(value) {
+  const raw = String(value || "").trim();
+  if (!/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(raw)) return "";
+  return raw.toLowerCase();
+}
+
+function cardLook(input = {}, fallback = {}) {
+  return {
+    cardFill: sanitizeCardColor(input?.cardFill != null ? input.cardFill : fallback.cardFill),
+    cardInk: sanitizeCardColor(input?.cardInk != null ? input.cardInk : fallback.cardInk),
+    cardMark: input?.cardMark != null ? Boolean(input.cardMark) : Boolean(fallback.cardMark),
+  };
+}
+
 async function refreshAutoConditionOrderJson() {
   try {
     const auto = await import("../autoCondition/autoCondition.service.js");
@@ -262,6 +276,7 @@ export async function create(input = {}) {
     id: randomUUID(),
     name: String(input.name || "").trim() || `Task ${tasks.length + 1}`,
     blocks: sanitizeBlocks(input.blocks),
+    ...cardLook(input),
     createdAt: now,
     updatedAt: now,
   };
@@ -280,6 +295,7 @@ export async function replaceAll(input = []) {
     id: String(item?.id || randomUUID()),
     name: String(item?.name || "").trim() || "Order",
     blocks: sanitizeBlocks(item?.blocks),
+    ...cardLook(item),
     createdAt: String(item?.createdAt || now),
     updatedAt: now,
   }));
@@ -305,6 +321,7 @@ export async function update(id, input = {}) {
     ...current,
     name: input.name != null ? String(input.name).trim() || current.name : current.name,
     blocks: input.blocks ? sanitizeBlocks(input.blocks) : current.blocks,
+    ...cardLook(input, current),
     updatedAt: new Date().toISOString(),
   };
   tasks[index] = next;

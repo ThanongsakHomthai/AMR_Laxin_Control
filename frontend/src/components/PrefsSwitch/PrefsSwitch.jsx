@@ -30,15 +30,17 @@ export function PrefsSwitch({ floating = false }) {
           </svg>
         </button>
       </div>
-      <div className="prefs-switch" role="group" aria-label={t("prefs.lang")}>
-        <button type="button" className={locale === "th" ? "is-on" : ""} aria-pressed={locale === "th"} onClick={() => setLocale("th")}>
+      <div className="prefs-switch is-slide" role="group" aria-label={t("prefs.lang")}>
+        <span className={"prefs-switch-thumb" + (locale === "en" ? " is-end" : "")} aria-hidden="true" />
+        <button type="button" className={locale === "th" ? "is-on" : ""} aria-pressed={locale === "th"} title={t("prefs.th")} onClick={() => setLocale("th")}>
           TH
         </button>
-        <button type="button" className={locale === "en" ? "is-on" : ""} aria-pressed={locale === "en"} onClick={() => setLocale("en")}>
+        <button type="button" className={locale === "en" ? "is-on" : ""} aria-pressed={locale === "en"} title={t("prefs.en")} onClick={() => setLocale("en")}>
           EN
         </button>
       </div>
-      <div className="prefs-switch" role="group" aria-label={t("prefs.hints")}>
+      <div className="prefs-switch is-slide" role="group" aria-label={t("prefs.hints")}>
+        <span className={"prefs-switch-thumb" + (!showHints ? " is-end" : "")} aria-hidden="true" />
         <button
           type="button"
           className={showHints ? "is-on" : ""}

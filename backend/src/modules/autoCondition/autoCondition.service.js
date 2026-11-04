@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { buildTaskCardJson, isIoChosen, sanitizeIoState, serializeIoBlock } from "@aitech/shared";
-import { getAmrDataTaskJsonByNames, getAmrUiOperatorStatuses, listAmrUiOperators, saveAmrOrderRunAuto, updateAmrOrderRunAutoStatuses } from "../../db/mysql.js";
+import { getAmrDataTaskJsonByNames, listAmrUiOperators, saveAmrOrderRunAuto, updateAmrOrderRunAutoStatuses } from "../../db/mysql.js";
 import * as tasksService from "../tasks/tasks.service.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -91,9 +91,9 @@ function sanitizeGroups(input = {}) {
         id: String(group?.id || randomUUID()),
         windowNo: readWindowNo(group),
         nodes,
-        maMode: Boolean(group?.maMode ?? group?.ma_mode),
-        runMode: String(group?.runMode || group?.run_mode || "auto").trim() === "manual" ? "manual" : "auto",
-        hiddenButtonId: String(group?.hiddenButtonId || group?.hidden_button_id || "").trim().slice(0, 64),
+        maMode: false,
+        runMode: "auto",
+        hiddenButtonId: "",
       });
     }
     groups.push(
@@ -329,50 +329,22 @@ export async function resyncOrderRunAuto() {
   return resyncInflight;
 }
 
-function windowStatusForMaMode(runMode, buttonStatus) {
-  const manual = String(runMode) === "manual";
-  const buttonOn = String(buttonStatus) === "1";
-  if (!buttonOn) return manual ? "1" : "3";
-  return manual ? "3" : "1";
-}
-
-/** Bind amr_order_run_auto.status to hidden-button M/A when Monitor is in Run.
- *  others: "leave" = do not touch windows without M/A (toggle hidden button)
- *          "run"   = set those windows to 3 (Monitor Start) */
+/** Set every Auto Condition window to the same run status.
+ *  others: "leave" = do not change statuses
+ *          "run"   = set every window to 3 (Monitor Start)
+ *          "idle"  = set every window to 1 */
 export async function applyMaModeRunStatuses({ others = "leave" } = {}) {
   return withOrderSnapshot(() => applyMaModeRunStatusesNow(others));
 }
 
 async function applyMaModeRunStatusesNow(others = "leave") {
-  const data = store.read() || {};
-  const groups = sanitizeGroups(data);
-  const buttonIds = [
-    ...new Set(
-      groups
-        .filter((group) => group.maMode && group.hiddenButtonId)
-        .map((group) => group.hiddenButtonId)
-    ),
-  ];
-  let statuses = new Map();
-  if (buttonIds.length) {
-    try {
-      statuses = await getAmrUiOperatorStatuses(buttonIds);
-    } catch {
-      statuses = new Map();
-    }
-  }
-  const updates = groups
-    .map((group, index) => {
-      const window_name = `window${group.windowNo || index + 1}`;
-      if (!group.maMode || !group.hiddenButtonId) {
-        if (others === "run") return { window_name, status: "3" };
-        if (others === "idle") return { window_name, status: "1" };
-        return null;
-      }
-      const buttonStatus = statuses.get(group.hiddenButtonId) === "1" ? "1" : "0";
-      return { window_name, status: windowStatusForMaMode(group.runMode, buttonStatus) };
-    })
-    .filter(Boolean);
+  if (others !== "run" && others !== "idle") return [];
+  const status = others === "idle" ? "1" : "3";
+  const groups = sanitizeGroups(store.read() || {});
+  const updates = groups.map((group, index) => ({
+    window_name: `window${group.windowNo || index + 1}`,
+    status,
+  }));
   if (updates.length) await updateAmrOrderRunAutoStatuses(updates);
   return updates;
 }

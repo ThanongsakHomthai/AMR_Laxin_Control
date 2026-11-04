@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { createTask, deleteTask, importTasks, listTasks, updateTask } from "@/services/taskService.js";
 import { cancelOrder, getActiveOrder, startOrder } from "@/services/agvService.js";
 import { cloneBlockWithNewIds, countBlocks } from "@/components/tasks/blockModel.js";
@@ -8,7 +8,7 @@ import { ROUTES } from "@/constants/config.js";
 import { MonitorRunLockOverlay } from "@/components/MonitorRunLockOverlay.jsx";
 import { useMonitorRunning } from "@/hooks/useMonitorRunning.js";
 import { usePrefs } from "@/hooks/usePrefs.js";
-import { paginateTaskGrid } from "@/utils/pager.js";
+import { paginateTaskGrid, readTaskFocus, taskPageForIndex, writeTaskFocus } from "@/utils/pager.js";
 import { TRANSFER_KINDS } from "@/utils/jsonTransfer.js";
 import { JsonTransferButtons } from "@/components/JsonTransferButtons.jsx";
 
@@ -33,16 +33,35 @@ function parseTaskCardClip(text) {
   try {
     const data = JSON.parse(String(text || ""));
     if (data?.kind !== TASK_CARD_CLIP_KIND || !Array.isArray(data.blocks)) return null;
-    return { name: String(data.name || ""), blocks: data.blocks };
+    return {
+      name: String(data.name || ""),
+      blocks: data.blocks,
+      cardFill: data.cardFill || "",
+      cardInk: data.cardInk || "",
+      cardMark: Boolean(data.cardMark),
+    };
   } catch {
     return null;
   }
+}
+
+function inkOnFill(fill) {
+  const hex = String(fill || "").replace("#", "");
+  if (!/^[0-9a-f]{6}$/i.test(hex)) return "";
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? "#0b1220" : "#f8fafc";
 }
 
 export function TaskList() {
   const { t } = usePrefs();
   const monitorRunning = useMonitorRunning();
   const navigate = useNavigate();
+  const location = useLocation();
+  const openedFocus = readTaskFocus();
+  const incomingPage = Number(location.state?.taskPage) || openedFocus.page || 1;
+  const incomingSaved = String(location.state?.savedId || openedFocus.savedId || "");
   const [tasks, setTasks] = useState([]);
   const [active, setActive] = useState(null);
   const [error, setError] = useState("");
@@ -53,11 +72,24 @@ export function TaskList() {
   const [deleteCode, setDeleteCode] = useState("");
   const [deleteError, setDeleteError] = useState("");
   const [startTarget, setStartTarget] = useState(null);
-  const [taskPage, setTaskPage] = useState(1);
-  const [selectedId, setSelectedId] = useState("");
+  const [taskPage, setTaskPage] = useState(incomingPage);
+  const [selectedId, setSelectedId] = useState(incomingSaved);
+  const [recentId, setRecentId] = useState(incomingSaved);
+  const [loaded, setLoaded] = useState(false);
   const clipboardRef = useRef(null);
+  const paintTimers = useRef(new Map());
+  const paintChain = useRef(new Map());
+  const aliveRef = useRef(true);
   const tasksRef = useRef(tasks);
+  const jumpedRef = useRef(false);
   tasksRef.current = tasks;
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   const { pagedTasks, showAdd, pageCount, safePage } = paginateTaskGrid(tasks, taskPage, TASK_GRID_PAGE_SLOTS);
 
@@ -67,6 +99,7 @@ export function TaskList() {
       setTasks(taskList);
       setActive(activeRes.active || null);
       setError("");
+      setLoaded(true);
     } catch (err) {
       setError(err.message);
     }
@@ -77,11 +110,38 @@ export function TaskList() {
   }, []);
 
   useEffect(() => {
+    if (!loaded) return;
+    if (!jumpedRef.current) {
+      const justSaved = String(location.state?.savedId || "");
+      if (justSaved) {
+        const index = tasks.findIndex((item) => item.id === justSaved);
+        if (index >= 0) {
+          jumpedRef.current = true;
+          setTaskPage(taskPageForIndex(index, TASK_GRID_PAGE_SLOTS));
+          setSelectedId(justSaved);
+          return;
+        }
+      }
+      jumpedRef.current = true;
+    }
     setTaskPage((page) => Math.min(page, pageCount));
-  }, [pageCount]);
+  }, [loaded, tasks, pageCount, location.state]);
 
   const runningTaskId = active?.task_id || null;
   const locked = Boolean(runningTaskId);
+
+  useEffect(() => {
+    if (!runningTaskId) return undefined;
+    const timer = setInterval(async () => {
+      try {
+        const activeRes = await getActiveOrder();
+        setActive(activeRes.active || null);
+      } catch {
+        /* keep the running card until the next read succeeds */
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [runningTaskId]);
 
   useEffect(() => {
     function onKey(event) {
@@ -119,6 +179,9 @@ export function TaskList() {
       kind: TASK_CARD_CLIP_KIND,
       name: task.name || "",
       blocks: task.blocks || [],
+      cardFill: task.cardFill || "",
+      cardInk: task.cardInk || "",
+      cardMark: Boolean(task.cardMark),
     };
     clipboardRef.current = payload;
     setSelectedId(task.id);
@@ -147,7 +210,13 @@ export function TaskList() {
     setBusyId("paste");
     setError("");
     try {
-      const task = await createTask({ name, blocks: cloneTaskBlocks(payload.blocks) });
+      const task = await createTask({
+        name,
+        blocks: cloneTaskBlocks(payload.blocks),
+        cardFill: payload.cardFill || "",
+        cardInk: payload.cardInk || "",
+        cardMark: Boolean(payload.cardMark),
+      });
       const next = [...current, task];
       setTasks(next);
       setSelectedId(task.id);
@@ -192,7 +261,9 @@ export function TaskList() {
     if (editingId) return;
     if (locked && runningTaskId !== id) return;
     if (runningTaskId === id) return;
-    navigate(ROUTES.taskEditor(id));
+    setSelectedId(id);
+    writeTaskFocus({ page: safePage });
+    navigate(ROUTES.taskEditor(id), { state: { taskPage: safePage } });
   }
 
   function beginRename(event, task) {
@@ -210,10 +281,47 @@ export function TaskList() {
     try {
       const saved = await updateTask(task.id, { name: nextName, blocks: task.blocks });
       setTasks((current) => current.map((item) => (item.id === task.id ? saved : item)));
+      setRecentId(task.id);
+      setSelectedId(task.id);
+      writeTaskFocus({ page: safePage, savedId: task.id });
     } catch (err) {
       setError(err.message);
       await refresh();
     }
+  }
+
+  function paintTask(task, patch) {
+    if (locked && runningTaskId !== task.id) return;
+    const current = tasksRef.current.find((item) => item.id === task.id) || task;
+    const next = { ...current, ...patch };
+    const list = tasksRef.current.map((item) => (item.id === task.id ? next : item));
+    tasksRef.current = list;
+    setTasks(list);
+    const prev = paintTimers.current.get(task.id);
+    if (prev) clearTimeout(prev);
+    paintTimers.current.set(
+      task.id,
+      setTimeout(() => {
+        paintTimers.current.delete(task.id);
+        const latest = tasksRef.current.find((item) => item.id === task.id);
+        if (!latest) return;
+        const run = (paintChain.current.get(task.id) || Promise.resolve())
+          .catch(() => {})
+          .then(async () => {
+            await updateTask(task.id, {
+              cardFill: latest.cardFill || "",
+              cardInk: latest.cardInk || "",
+              cardMark: Boolean(latest.cardMark),
+            });
+          })
+          .catch((err) => {
+            if (!aliveRef.current) return;
+            setError(err.message);
+            refresh();
+          });
+        paintChain.current.set(task.id, run);
+      }, 280)
+    );
   }
 
   function askStart(event, task) {
@@ -285,6 +393,9 @@ export function TaskList() {
                 id: task.id,
                 name: task.name,
                 blocks: task.blocks || [],
+                cardFill: task.cardFill || "",
+                cardInk: task.cardInk || "",
+                cardMark: Boolean(task.cardMark),
                 createdAt: task.createdAt,
               })),
             })}
@@ -310,6 +421,7 @@ export function TaskList() {
           const isRunning = runningTaskId === task.id;
           const isLocked = locked && !isRunning;
           const isEditing = editingId === task.id;
+          const nameInk = task.cardInk || (task.cardFill ? inkOnFill(task.cardFill) : "");
           return (
             <article
               key={task.id}
@@ -317,8 +429,11 @@ export function TaskList() {
                 "task-card" +
                 (isRunning ? " is-running" : "") +
                 (isLocked ? " is-locked" : "") +
-                (selectedId === task.id ? " is-selected" : "")
+                (selectedId === task.id ? " is-selected" : "") +
+                (recentId === task.id ? " is-recent" : "") +
+                (task.cardMark ? " is-marked" : "")
               }
+              style={task.cardFill ? { background: task.cardFill } : undefined}
               onClick={() => setSelectedId(task.id)}
               onDoubleClick={() => openEditor(task.id)}
               title={
@@ -329,7 +444,7 @@ export function TaskList() {
                     : t("semi.open")
               }
             >
-              <div>
+              <div className="task-card-body">
                 <div className="task-card-top">
                   {isEditing ? (
                     <input
@@ -353,6 +468,7 @@ export function TaskList() {
                   ) : (
                     <h3
                       className="task-name"
+                      style={nameInk ? { color: nameInk } : undefined}
                       onClick={(event) => beginRename(event, task)}
                       title={t("semi.rename")}
                     >
@@ -364,12 +480,69 @@ export function TaskList() {
                       <span className="run-pulse" aria-hidden="true" />
                       Running
                     </span>
+                  ) : recentId === task.id ? (
+                    <span className="task-recent-badge">{t("semi.recentSaved")}</span>
                   ) : null}
                 </div>
                 <div className="meta">{t("semi.blocks", { n: countBlocks(task.blocks) })}</div>
                 {isRunning && active?.order_id ? (
                   <div className="meta order-id-line">{active.order_id}</div>
                 ) : null}
+              </div>
+              <div
+                className="task-card-paint"
+                onClick={(event) => event.stopPropagation()}
+                onDoubleClick={(event) => event.stopPropagation()}
+              >
+                <label className={"task-swatch" + (task.cardFill ? " is-set" : "")} title={t("semi.cardFill")}>
+                  <input
+                    type="color"
+                    aria-label={t("semi.cardFill")}
+                    value={/^#[0-9a-f]{6}$/i.test(task.cardFill || "") ? task.cardFill : "#0f766e"}
+                    disabled={isLocked}
+                    onChange={(event) => paintTask(task, { cardFill: event.target.value })}
+                  />
+                </label>
+                {task.cardFill ? (
+                  <button
+                    className="task-swatch-clear"
+                    type="button"
+                    disabled={isLocked}
+                    title={t("semi.cardClear")}
+                    onClick={() => paintTask(task, { cardFill: "" })}
+                  >
+                    ×
+                  </button>
+                ) : null}
+                <label className={"task-swatch is-ink" + (task.cardInk ? " is-set" : "")} title={t("semi.cardInk")}>
+                  <input
+                    type="color"
+                    aria-label={t("semi.cardInk")}
+                    value={/^#[0-9a-f]{6}$/i.test(task.cardInk || "") ? task.cardInk : "#f8fafc"}
+                    disabled={isLocked}
+                    onChange={(event) => paintTask(task, { cardInk: event.target.value })}
+                  />
+                </label>
+                {task.cardInk ? (
+                  <button
+                    className="task-swatch-clear"
+                    type="button"
+                    disabled={isLocked}
+                    title={t("semi.cardClear")}
+                    onClick={() => paintTask(task, { cardInk: "" })}
+                  >
+                    ×
+                  </button>
+                ) : null}
+                <button
+                  className={"task-mark-btn" + (task.cardMark ? " is-on" : "")}
+                  type="button"
+                  disabled={isLocked}
+                  title={t("semi.cardMark")}
+                  onClick={() => paintTask(task, { cardMark: !task.cardMark })}
+                >
+                  ✦
+                </button>
               </div>
               <div className="task-card-actions">
                 {isRunning ? (

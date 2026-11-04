@@ -24,6 +24,14 @@ export async function listWindows(_req, res) {
   res.json({ windows: await monitorService.listWindows() });
 }
 
+export async function listConsoleLogs(req, res, next) {
+  try {
+    res.json(await monitorService.listConsoleLogs(req.query || {}));
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function listConWindowStatus(req, res, next) {
   try {
     res.json(await monitorService.listConWindowStatusRows(req.query || {}));

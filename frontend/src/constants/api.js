@@ -25,6 +25,7 @@ export const API_PATHS = {
   monitorStatus: "/api/monitor/status",
   monitorWindows: "/api/monitor/windows",
   monitorConWindowStatus: "/api/monitor/con-window-status",
+  monitorConsoleLogs: "/api/monitor/console-logs",
   monitorAutoStatus: "/api/monitor/auto-status",
   monitorPrograms: "/api/monitor/programs",
   monitorOperators: "/api/monitor/operators",
@@ -35,6 +36,8 @@ export const API_PATHS = {
   tasksImport: "/api/tasks/import",
   logsOrders: "/api/logs/orders",
   logsBattery: "/api/logs/battery",
+  logsOrdersCsv: "/api/logs/orders.csv",
+  logsBatteryCsv: "/api/logs/battery.csv",
   settings: "/api/settings",
   settingsPublic: "/api/settings/public",
 };

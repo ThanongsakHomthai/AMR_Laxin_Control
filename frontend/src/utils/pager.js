@@ -19,3 +19,28 @@ export function paginateTaskGrid(tasks, page, slotsPerPage = 18) {
   const showAdd = addIndex >= start && addIndex < end;
   return { pagedTasks, showAdd, pageCount, safePage };
 }
+
+const TASK_FOCUS_KEY = "aitech.semi.taskFocus";
+
+export function taskPageForIndex(index, slotsPerPage = 18) {
+  if (!Number.isFinite(index) || index < 0) return 1;
+  return Math.floor(index / slotsPerPage) + 1;
+}
+
+export function readTaskFocus() {
+  try {
+    const data = JSON.parse(sessionStorage.getItem(TASK_FOCUS_KEY) || "{}");
+    return {
+      page: Number(data.page) || 1,
+      savedId: String(data.savedId || ""),
+    };
+  } catch {
+    return { page: 1, savedId: "" };
+  }
+}
+
+export function writeTaskFocus(patch = {}) {
+  const next = { ...readTaskFocus(), ...patch };
+  sessionStorage.setItem(TASK_FOCUS_KEY, JSON.stringify(next));
+  return next;
+}

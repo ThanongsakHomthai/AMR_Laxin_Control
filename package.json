@@ -1,7 +1,7 @@
 {
   "name": "aitech",
   "private": true,
-  "version": "2026.10.07",
+  "version": "2026.11.04",
   "description": "aitech AGV Control Platform",
   "workspaces": [
     "frontend",

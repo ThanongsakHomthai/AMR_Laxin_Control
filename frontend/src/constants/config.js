@@ -1,4 +1,4 @@
-export const APP_VERSION = "2026.10.07.2";
+export const APP_VERSION = "2026.11.04";
 
 export const ROUTES = {
   login: "/login",

@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { ROUTES } from "@/constants/config.js";
 import { useAuth } from "@/hooks/useAuth.js";
@@ -10,6 +11,18 @@ export function Sidebar() {
   const { user } = useAuth();
   const admin = isAdmin(user);
   const semiActive = pathname === ROUTES.tasks || /^\/tasks\/[^/]+$/.test(pathname);
+  const orderActive = semiActive || pathname === ROUTES.autoCondition;
+  const [orderOpen, setOrderOpen] = useState(false);
+  const orderRef = useRef(null);
+
+  useEffect(() => {
+    if (!orderOpen) return undefined;
+    function onPointerDown(event) {
+      if (!orderRef.current?.contains(event.target)) setOrderOpen(false);
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [orderOpen]);
 
   return (
     <nav className="app-nav" aria-label={t("nav.main")}>
@@ -29,8 +42,13 @@ export function Sidebar() {
       </NavLink>
       {admin ? (
         <>
-          <div className="nav-group">
-            <div className="nav-btn nav-group-head">
+          <div className={"nav-group" + (orderOpen ? " is-open" : "")} ref={orderRef}>
+            <button
+              className={"nav-btn nav-group-head" + (orderActive ? " active" : "")}
+              type="button"
+              aria-expanded={orderOpen}
+              onClick={() => setOrderOpen((open) => !open)}
+            >
               <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
                 <rect x="3" y="4" width="8" height="6" rx="1.5" />
                 <rect x="13" y="4" width="8" height="6" rx="1.5" />
@@ -40,14 +58,20 @@ export function Sidebar() {
                 <strong>{t("nav.order")}</strong>
                 <span>{t("nav.orderDesc")}</span>
               </div>
-            </div>
+            </button>
             <div className="nav-sub">
-              <NavLink to={ROUTES.tasks} end className={() => "nav-sub-link" + (semiActive ? " active" : "")}>
+              <NavLink
+                to={ROUTES.tasks}
+                end
+                className={() => "nav-sub-link" + (semiActive ? " active" : "")}
+                onClick={() => setOrderOpen(false)}
+              >
                 {t("nav.semi")}
               </NavLink>
               <NavLink
                 to={ROUTES.autoCondition}
                 className={({ isActive }) => "nav-sub-link" + (isActive ? " active" : "")}
+                onClick={() => setOrderOpen(false)}
               >
                 {t("nav.auto")}
               </NavLink>

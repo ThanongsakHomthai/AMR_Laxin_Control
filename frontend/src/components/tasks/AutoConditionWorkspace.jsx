@@ -7,6 +7,7 @@ import { CanvasControls } from "@/components/CanvasControls.jsx";
 import { newId } from "@/utils/id.js";
 import { clampPage, pageCountForLength } from "@/utils/pager.js";
 import { IoBlock } from "@/components/tasks/blocks.jsx";
+import { FilterSelect } from "@/components/FilterSelect.jsx";
 
 const AUTO_LOCKED_PAGE_SIZE = 10;
 const DEFAULT_SURFACE_COUNT = 20;
@@ -143,6 +144,28 @@ function resequenceSurfaces(list) {
     cursor = surface.start + surface.count;
   }
   return next;
+}
+
+function shiftGroupsWithSurfaces(prevSurfaces, nextSurfaces, groups) {
+  const nextById = new Map((nextSurfaces || []).map((item) => [item.id, item]));
+  const moves = (prevSurfaces || [])
+    .map((prev) => {
+      const next = nextById.get(prev.id);
+      if (!next) return null;
+      const oldStart = Number(prev.start) || 1;
+      const count = Number(prev.count) || 0;
+      const delta = (Number(next.start) || 1) - oldStart;
+      if (!delta) return null;
+      return { oldStart, oldEnd: oldStart + count - 1, delta };
+    })
+    .filter(Boolean);
+  if (!moves.length) return groups;
+  return (groups || []).map((group) => {
+    const windowNo = Number(group.windowNo) || 0;
+    const move = moves.find((item) => windowNo >= item.oldStart && windowNo <= item.oldEnd);
+    if (!move) return group;
+    return { ...group, windowNo: windowNo + move.delta };
+  });
 }
 
 function coverSurfaces(list, groups) {
@@ -383,25 +406,25 @@ function TriggerCanvasCard({ node, buttons = [], onPatch, onMoveDrag, locked = f
       {triggerType === "button" ? (
         <label className="auto-button-field">
           <span>{t("auto.monitorButton")}</span>
-          <select
+          <FilterSelect
             disabled={locked}
             value={selectedId}
-            onChange={(event) => {
-              const item = options.find((row) => row.item_id === event.target.value);
+            placeholder={options.length ? t("auto.pickButton") : t("auto.noButton")}
+            emptyLabel={options.length ? t("auto.pickButton") : t("auto.noButton")}
+            allowEmpty
+            options={options.map((item) => ({
+              value: item.item_id,
+              label: item.name || item.item_id,
+            }))}
+            onChange={(itemId) => {
+              const item = options.find((row) => row.item_id === itemId);
               onPatch({
                 button: item
                   ? { item_id: item.item_id, name: item.name || item.item_id }
                   : { item_id: "", name: "" },
               });
             }}
-          >
-            <option value="">{options.length ? t("auto.pickButton") : t("auto.noButton")}</option>
-            {options.map((item) => (
-              <option key={item.item_id} value={item.item_id}>
-                {item.name || item.item_id}
-              </option>
-            ))}
-          </select>
+          />
         </label>
       ) : null}
     </article>
@@ -457,7 +480,6 @@ export function AutoConditionWorkspace({
   onChange,
   onEditCanvas,
   locked = false,
-  modeEditing = false,
   focusWindowNo = 0,
 }) {
   const { t } = usePrefs();
@@ -472,7 +494,9 @@ export function AutoConditionWorkspace({
   const [taskCardsOpen, setTaskCardsOpen] = useState(false);
   const [editingSurfaceId, setEditingSurfaceId] = useState("");
   const [surfaceDraft, setSurfaceDraft] = useState(null);
+  const [jumpTarget, setJumpTarget] = useState(null);
   const viewportRef = useRef(null);
+  const failCursorRef = useRef(0);
   const panRef = useRef({ active: false, startX: 0, startY: 0, originX: 0, originY: 0 });
   const viewRef = useRef({ zoom: 1, pan: { x: 0, y: 0 } });
   viewRef.current = { zoom, pan };
@@ -483,8 +507,9 @@ export function AutoConditionWorkspace({
   const groupByWindow = new Map(numberedGroups.map((group) => [group.windowNo, group]));
 
   function emit(nextGroups, nextSurfaces = boardSurfaces) {
-    const groupsOut = assignWindowNos(nextGroups);
-    onChange({ groups: groupsOut, surfaces: coverSurfaces(nextSurfaces, groupsOut) });
+    const sequenced = resequenceSurfaces(nextSurfaces);
+    const groupsOut = assignWindowNos(shiftGroupsWithSurfaces(nextSurfaces, sequenced, nextGroups));
+    onChange({ groups: groupsOut, surfaces: coverSurfaces(sequenced, groupsOut) });
   }
 
   function parsePayload(data) {
@@ -574,10 +599,6 @@ export function AutoConditionWorkspace({
     );
   }
 
-  function patchGroup(groupId, patch) {
-    emit(numberedGroups.map((group) => (group.id === groupId ? { ...group, ...patch } : group)));
-  }
-
   function patchSurface(surfaceId, patch) {
     emit(
       numberedGroups,
@@ -633,32 +654,39 @@ export function AutoConditionWorkspace({
     if (boardSurfaces.length < 2) return;
     const index = boardSurfaces.findIndex((item) => item.id === surfaceId);
     if (index < 0) return;
-    const next = boardSurfaces.filter((item) => item.id !== surfaceId);
-    if (index === 0) {
-      next[0] = {
-        ...next[0],
-        start: boardSurfaces[0].start,
-        count: boardSurfaces[0].count + next[0].count,
-      };
-    } else {
-      const prev = next[index - 1];
-      const removed = boardSurfaces[index];
-      next[index - 1] = { ...prev, count: removed.start + removed.count - prev.start };
-    }
+    const removed = boardSurfaces[index];
+    const start = Number(removed.start) || 1;
+    const count = Number(removed.count) || 0;
+    const end = start + count - 1;
+    const nextGroups = numberedGroups.filter((group) => {
+      const windowNo = Number(group.windowNo) || 0;
+      return windowNo < start || windowNo > end;
+    });
+    const nextSurfaces = boardSurfaces.filter((item) => item.id !== surfaceId);
     if (editingSurfaceId === surfaceId) cancelEditSurface();
-    emit(numberedGroups, next);
+    emit(nextGroups, nextSurfaces);
   }
 
-  useEffect(() => {
-    if (locked || !focusWindowNo) return undefined;
-    const node = viewportRef.current?.querySelector(`[data-window-no="${focusWindowNo}"]`);
-    node?.scrollIntoView({ block: "nearest", inline: "center" });
-    return undefined;
+  useLayoutEffect(() => {
+    if (locked || !focusWindowNo) {
+      setJumpTarget(null);
+      return undefined;
+    }
+    const viewport = viewportRef.current;
+    const windowNode = viewport?.querySelector(`[data-window-no="${focusWindowNo}"]`);
+    const surface = windowNode?.closest(".auto-canvas-surface");
+    if (!viewport || !surface) return undefined;
+    const viewRect = viewport.getBoundingClientRect();
+    const surfaceRect = surface.getBoundingClientRect();
+    const { pan: currentPan } = viewRef.current;
+    setPan({
+      x: currentPan.x + (viewRect.left + 20 - surfaceRect.left),
+      y: currentPan.y + (viewRect.top + 16 - surfaceRect.top),
+    });
+    setJumpTarget({ windowNo: Number(focusWindowNo), surfaceId: surface.dataset.surfaceId || "" });
+    const timer = window.setTimeout(() => setJumpTarget(null), 2600);
+    return () => window.clearTimeout(timer);
   }, [locked, focusWindowNo]);
-
-  const hiddenButtons = (Array.isArray(buttons) ? buttons : []).filter(
-    (item) => String(item.mode || item.ui_json?.mode || "").trim() === "hidden"
-  );
 
   function startMoveDrag(event, node) {
     if (locked || isFormControl(event.target)) {
@@ -702,12 +730,12 @@ export function AutoConditionWorkspace({
     return () => viewport.removeEventListener("wheel", onWheel);
   }, [locked, zoomAtPoint]);
 
-  const lockedWindowCount = Math.max(
-    10,
-    boardSurfaces.reduce((max, surface) => Math.max(max, surface.start + surface.count - 1), 0),
-    ...numberedGroups.map((group) => Number(group.windowNo) || 0)
-  );
-  const lockedPageCount = pageCountForLength(lockedWindowCount, AUTO_LOCKED_PAGE_SIZE);
+  const filledGroups = numberedGroups
+    .filter((group) => Array.isArray(group.nodes) && group.nodes.length)
+    .sort((a, b) => (Number(a.windowNo) || 0) - (Number(b.windowNo) || 0));
+  const readyCount = filledGroups.filter((group) => isAutoWindowReady(group, taskMap)).length;
+  const failCount = filledGroups.length - readyCount;
+  const lockedPageCount = pageCountForLength(filledGroups.length, AUTO_LOCKED_PAGE_SIZE);
 
   useEffect(() => {
     setLockedPage((page) => Math.min(page, lockedPageCount));
@@ -788,146 +816,92 @@ export function AutoConditionWorkspace({
     })),
   };
 
+  function jumpToFailedWindow() {
+    const failed = filledGroups.filter((group) => !isAutoWindowReady(group, taskMap));
+    if (!failed.length) return;
+    const index = failCursorRef.current % failed.length;
+    failCursorRef.current = index + 1;
+    onEditCanvas?.(failed[index].windowNo);
+  }
+
   if (locked) {
     const safeLockedPage = clampPage(lockedPage, lockedPageCount);
     const pageStart = (safeLockedPage - 1) * AUTO_LOCKED_PAGE_SIZE;
+    const pageGroups = filledGroups.slice(pageStart, pageStart + AUTO_LOCKED_PAGE_SIZE);
     return (
       <div className="blocks-layout is-locked-auto auto-locked-layout">
         <div className="auto-locked-view">
           <div className="auto-locked-groups">
-            {Array.from({ length: AUTO_LOCKED_PAGE_SIZE }, (_, slot) => {
-              const index = pageStart + slot;
-              if (index >= lockedWindowCount) return null;
-              const group = groupByWindow.get(index + 1);
-              const windowReady = group ? isAutoWindowReady(group, taskMap) : false;
-              return (
-                <article key={group?.id || `empty-${index}`} className={"auto-locked-window" + (group ? "" : " is-empty")}>
-                  <div className="auto-locked-window-head">
-                    <h3>window{index + 1}</h3>
-                    <button
-                      type="button"
-                      className="btn btn-ghost auto-window-edit"
-                      disabled={!onEditCanvas}
-                      onClick={() => onEditCanvas?.(index + 1)}
+            {pageGroups.length ? (
+              pageGroups.map((group) => {
+                const windowReady = isAutoWindowReady(group, taskMap);
+                return (
+                  <article
+                    key={group.id}
+                    className={"auto-locked-window" + (windowReady ? " is-ready" : " is-incomplete")}
+                    title={t("auto.editCanvas")}
+                    onDoubleClick={() => onEditCanvas?.(group.windowNo)}
+                  >
+                    <div className="auto-locked-window-head">
+                      <h3>window{group.windowNo}</h3>
+                    </div>
+                    <ul className="auto-locked-window-list">
+                      {group.nodes.map((node) => (
+                        <li key={node.id}>
+                          {isTriggerNode(node)
+                            ? triggerSummary(node)
+                            : isBatteryNode(node)
+                              ? batterySummary(node)
+                              : taskMap.get(node.taskId)?.name || t("auto.taskDeleted")}
+                        </li>
+                      ))}
+                    </ul>
+                    <div
+                      className="auto-locked-window-status"
+                      aria-label={windowReady ? t("auto.windowReady") : t("auto.windowIncomplete")}
                     >
-                      {t("auto.editCanvas")}
-                    </button>
-                  </div>
-                  {group ? (
-                    <>
-                      <ul className="auto-locked-window-list">
-                        {group.nodes.map((node) => (
-                          <li key={node.id}>
-                            {isTriggerNode(node)
-                              ? triggerSummary(node)
-                              : isBatteryNode(node)
-                                ? batterySummary(node)
-                                : taskMap.get(node.taskId)?.name || t("auto.taskDeleted")}
-                          </li>
-                        ))}
-                      </ul>
-                      <div className={"auto-locked-mode" + (modeEditing ? "" : " is-readonly")}>
-                        <button
-                          type="button"
-                          className={"auto-check-btn auto-check-btn-row" + (group.maMode ? " is-checked" : "")}
-                          disabled={!modeEditing}
-                          onClick={() => patchGroup(group.id, { maMode: !group.maMode })}
-                        >
-                          <span className="auto-check-box" aria-hidden="true">
-                            {group.maMode ? "✓" : ""}
-                          </span>
-                          <span className="auto-check-text">{t("auto.maMode")}</span>
-                        </button>
-                      </div>
-                      {group.maMode ? (
-                        <>
-                          <div className={"auto-locked-mode" + (modeEditing ? "" : " is-readonly")}>
-                            <span className="auto-locked-mode-label">Hidden button</span>
-                            {hiddenButtons.length ? (
-                              <select
-                                value={group.hiddenButtonId || ""}
-                                disabled={!modeEditing}
-                                onChange={(event) =>
-                                  patchGroup(group.id, { hiddenButtonId: event.target.value })
-                                }
-                              >
-                                <option value="">{t("auto.pickHidden")}</option>
-                                {hiddenButtons.map((btn) => (
-                                  <option key={btn.item_id} value={btn.item_id}>
-                                    {btn.name || btn.item_id}
-                                  </option>
-                                ))}
-                                {group.hiddenButtonId &&
-                                !hiddenButtons.some((btn) => String(btn.item_id) === String(group.hiddenButtonId)) ? (
-                                  <option value={group.hiddenButtonId}>{group.hiddenButtonId}</option>
-                                ) : null}
-                              </select>
-                            ) : (
-                              <p className="auto-locked-mode-hint">{t("auto.noHidden")}</p>
-                            )}
-                          </div>
-                          {group.hiddenButtonId ? (
-                            <div className={"auto-locked-mode" + (modeEditing ? "" : " is-readonly")}>
-                              <span className="auto-locked-mode-label">{t("auto.pickMode")}</span>
-                              <div className="auto-mode-toggle" role="group" aria-label="Manual or Auto">
-                                <button
-                                  type="button"
-                                  className={
-                                    "auto-check-btn" +
-                                    ((group.runMode || "auto") !== "manual" ? " is-checked" : "")
-                                  }
-                                  disabled={!modeEditing}
-                                  onClick={() => patchGroup(group.id, { runMode: "auto" })}
-                                >
-                                  <span className="auto-check-mark" aria-hidden="true">
-                                    {(group.runMode || "auto") !== "manual" ? "✓" : ""}
-                                  </span>
-                                  Auto
-                                </button>
-                                <button
-                                  type="button"
-                                  className={
-                                    "auto-check-btn" +
-                                    (group.runMode === "manual" ? " is-checked" : "")
-                                  }
-                                  disabled={!modeEditing}
-                                  onClick={() => patchGroup(group.id, { runMode: "manual" })}
-                                >
-                                  <span className="auto-check-mark" aria-hidden="true">
-                                    {group.runMode === "manual" ? "✓" : ""}
-                                  </span>
-                                  Manual
-                                </button>
-                              </div>
-                            </div>
-                          ) : null}
-                        </>
-                      ) : null}
-                      <div
-                        className="auto-locked-window-status"
-                        aria-label={windowReady ? t("auto.windowReady") : t("auto.windowIncomplete")}
+                      <span
+                        className={"auto-locked-window-icon" + (windowReady ? " is-ok" : " is-bad")}
+                        aria-hidden="true"
                       >
-                        <span
-                          className={"auto-locked-window-icon" + (windowReady ? " is-ok" : " is-bad")}
-                          aria-hidden="true"
-                        >
-                          {windowReady ? "✓" : "✗"}
-                        </span>
-                      </div>
-                    </>
-                  ) : (
-                    <p className="section-help">{t("auto.empty")}</p>
-                  )}
-                </article>
-              );
-            })}
+                        {windowReady ? "✓" : "✗"}
+                      </span>
+                    </div>
+                  </article>
+                );
+              })
+            ) : (
+              <p className="section-help auto-locked-empty">{t("auto.noFilled")}</p>
+            )}
           </div>
-          <IotPager
-            page={safeLockedPage}
-            pageCount={lockedPageCount}
-            onPageChange={setLockedPage}
-            ariaLabel={t("auto.pager")}
-          />
+          {lockedPageCount > 1 ? (
+            <IotPager
+              page={safeLockedPage}
+              pageCount={lockedPageCount}
+              onPageChange={setLockedPage}
+              ariaLabel={t("auto.pager")}
+            />
+          ) : null}
+          <aside className="auto-ready-dock" aria-label={t("auto.readySummary")}>
+            <div className="auto-ready-stat">
+              <strong>{filledGroups.length}</strong>
+              <span>{t("auto.readyTotal")}</span>
+            </div>
+            <div className="auto-ready-stat is-pass">
+              <strong>{readyCount}</strong>
+              <span>{t("auto.readyPass")}</span>
+            </div>
+            <button
+              type="button"
+              className={"auto-ready-stat is-fail" + (failCount ? " is-live" : "")}
+              disabled={!failCount}
+              title={failCount ? t("auto.readyFailJump") : t("auto.readyFail")}
+              onClick={jumpToFailedWindow}
+            >
+              <strong>{failCount}</strong>
+              <span>{t("auto.readyFail")}</span>
+            </button>
+          </aside>
         </div>
       </div>
     );
@@ -1120,7 +1094,19 @@ export function AutoConditionWorkspace({
           }}
         >
           {boardSurfaces.map((surface) => (
-            <div className="canvas-surface auto-canvas-surface" key={surface.id}>
+            <div
+              className={
+                "canvas-surface auto-canvas-surface" +
+                (jumpTarget?.surfaceId === surface.id ? " is-jump-target" : "")
+              }
+              data-surface-id={surface.id}
+              data-jump-label={
+                jumpTarget?.surfaceId === surface.id
+                  ? t("auto.jumpHere", { window: jumpTarget.windowNo })
+                  : undefined
+              }
+              key={surface.id}
+            >
               <div className="auto-surface-bar" onPointerDown={(event) => event.stopPropagation()}>
                 {editingSurfaceId === surface.id && surfaceDraft && !locked ? (
                   <>
@@ -1200,9 +1186,14 @@ export function AutoConditionWorkspace({
                   {Array.from({ length: surface.count }, (_, slot) => {
                     const windowNo = surface.start + slot;
                     const group = groupByWindow.get(windowNo);
+                    const jumpWindow = Number(jumpTarget?.windowNo) === Number(windowNo);
                     if (!group) {
                       return (
-                        <div className="auto-group-col" data-window-no={windowNo} key={`empty-${surface.id}-${windowNo}`}>
+                        <div
+                          className={"auto-group-col" + (jumpWindow ? " is-jump-window" : "")}
+                          data-window-no={windowNo}
+                          key={`empty-${surface.id}-${windowNo}`}
+                        >
                           <div className="nest-panel under-main auto-seq-panel is-empty">
                             <div className="nest-title">window{windowNo}</div>
                             <DropZone
@@ -1222,7 +1213,11 @@ export function AutoConditionWorkspace({
                     const taskNodes = group.nodes.filter((node) => !isConditionNode(node));
                     const scrollTasks = taskNodes.length >= 2;
                     return (
-                      <div className="auto-group-col" data-window-no={windowNo} key={group.id}>
+                      <div
+                        className={"auto-group-col" + (jumpWindow ? " is-jump-window" : "")}
+                        data-window-no={windowNo}
+                        key={group.id}
+                      >
                         <div className="nest-panel under-main auto-seq-panel">
                           <div className="nest-title">window{windowNo}</div>
                           {conditionNode ? (

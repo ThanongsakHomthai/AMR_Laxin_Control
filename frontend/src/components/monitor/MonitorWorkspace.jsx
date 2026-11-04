@@ -1,16 +1,28 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getMapParks, getMapPoints, getOnlineAmr } from "@/services/mapService.js";
-import { listMonitorPrograms, listMonitorWindows, listMonitorConWindowStatus, setMonitorAutoStatus, listMonitorImages, uploadMonitorImage, deleteMonitorImage } from "@/services/monitorService.js";
+import { listMonitorPrograms, listMonitorWindows, listMonitorConWindowStatus, listMonitorConsoleLogs, setMonitorAutoStatus, listMonitorImages, uploadMonitorImage, deleteMonitorImage } from "@/services/monitorService.js";
 import { listStatusIo } from "@/services/iotService.js";
 import { useSite } from "@/hooks/useSite.js";
 import { startPoll } from "@/utils/poll.js";
 import { newId } from "@/utils/id.js";
 import agvIcon from "@/assets/icons/agv_2.png";
+import flashIcon from "@/assets/icons/auto-flash.png";
 import { usePrefs } from "@/hooks/usePrefs.js";
 import { CanvasControls } from "@/components/CanvasControls.jsx";
+import { FilterSelect } from "@/components/FilterSelect.jsx";
 import { normalizeAmrStatus, normalizeLoadStatus } from "@aitech/shared";
 
-const DEFAULT_BOARD = { w: 960, h: 640, custom: false, showPointLabels: true };
+const DEFAULT_BOARD = {
+  w: 960,
+  h: 640,
+  custom: false,
+  showPointLabels: true,
+  showFrame: true,
+  cropMinX: null,
+  cropMaxX: null,
+  cropMinY: null,
+  cropMaxY: null,
+};
 const MIN_BOARD = { w: 480, h: 320 };
 const MAX_BOARD = { w: 4000, h: 3000 };
 const MAP_PAD = 64;
@@ -20,6 +32,23 @@ const MAX_ZOOM = 2.5;
 const ZOOM_STEP = 0.1;
 const PASTE_OFFSET = 24;
 const HIDDEN_REVEAL_MS = 2000;
+const HIDDEN_ARM_MS = 3000;
+const RUN_PAN_SLOP = 8;
+
+function cropNumber(value) {
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function cropFields(input = {}) {
+  return {
+    cropMinX: cropNumber(input?.cropMinX),
+    cropMaxX: cropNumber(input?.cropMaxX),
+    cropMinY: cropNumber(input?.cropMinY),
+    cropMaxY: cropNumber(input?.cropMaxY),
+  };
+}
 
 function clampBoard(input = {}, fallback = DEFAULT_BOARD) {
   const w = Math.round(Number(input?.w));
@@ -29,6 +58,8 @@ function clampBoard(input = {}, fallback = DEFAULT_BOARD) {
     h: Number.isFinite(h) ? Math.min(MAX_BOARD.h, Math.max(MIN_BOARD.h, h)) : fallback.h,
     custom: Boolean(input?.custom),
     showPointLabels: input?.showPointLabels !== false && input?.show_point_labels !== false,
+    showFrame: input?.showFrame !== false && input?.show_frame !== false,
+    ...cropFields(input),
   };
 }
 
@@ -45,9 +76,11 @@ export const MONITOR_TOOLS = [
   { kind: "text", label: "Text", hintKey: "tool.text" },
   { kind: "numeric", label: "Numeric", hintKey: "tool.numeric" },
   { kind: "image", label: "Image", hintKey: "tool.image" },
+  { kind: "map", labelKey: "tool.map", hintKey: "tool.mapHint" },
   { kind: "button", label: "Button", hintKey: "tool.button" },
   { kind: "amrmonitor", label: "AMR monitor", hintKey: "tool.battery" },
   { kind: "datetime", label: "Date time", hintKey: "tool.datetime" },
+  { kind: "windowlog", labelKey: "tool.windowlog", hintKey: "tool.windowlogHint" },
   { kind: "battery", label: "Battery", hintKey: "tool.battery" },
   { kind: "pause", labelKey: "tool.pause", hintKey: "tool.pauseHint" },
   { kind: "resume", labelKey: "tool.resume", hintKey: "tool.resumeHint" },
@@ -69,6 +102,10 @@ function isDrawKind(kind) {
   return kind === "pen" || kind === "rect" || kind === "ellipse" || kind === "arrow" || kind === "note";
 }
 
+function toolHasDetail(kind) {
+  return kind !== "note" && kind !== "rect" && kind !== "ellipse" && kind !== "line";
+}
+
 function findMonitorTool(kind) {
   return ALL_MONITOR_TOOLS.find((item) => item.kind === kind);
 }
@@ -79,9 +116,11 @@ const SIZES = {
   text: { w: 148, h: 28 },
   numeric: { w: 140, h: 56 },
   image: { w: 168, h: 120 },
+  map: { w: 360, h: 240 },
   button: { w: 120, h: 40 },
   amrmonitor: { w: 220, h: 140 },
   datetime: { w: 112, h: 54 },
+  windowlog: { w: 320, h: 220 },
   battery: { w: 132, h: 40 },
   line: { w: 180, h: 4 },
   pause: { w: 120, h: 40 },
@@ -135,21 +174,25 @@ function usesIconLibrary(kind) {
 
 function IconLibraryFields({ imageSrc, onOpen, onClear, t }) {
   return (
-    <>
-      <button className="btn btn-ghost mon-icon-library-open" type="button" onClick={onOpen}>
-        {t("mon.pickLibrary")}
+    <div className="mon-icon-pick">
+      <button
+        className={"mon-picture-thumb" + (imageSrc ? " has-image" : "")}
+        type="button"
+        aria-label={imageSrc ? t("mon.pickLibrary") : t("mon.noIcon")}
+        onClick={onOpen}
+      >
+        {imageSrc ? (
+          <img className="mon-picture-preview" src={imageSrc} alt="" />
+        ) : (
+          <span className="mon-picture-add" aria-hidden="true">+</span>
+        )}
       </button>
       {imageSrc ? (
-        <div className="mon-button-icon-pick">
-          <img src={imageSrc} alt="" />
-          <button className="btn btn-ghost" type="button" onClick={onClear}>
-            {t("mon.clearIcon")}
-          </button>
-        </div>
-      ) : (
-        <p className="mon-settings-empty">{t("mon.noIcon")}</p>
-      )}
-    </>
+        <button className="btn btn-ghost" type="button" onClick={onClear}>
+          {t("mon.clearIcon")}
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -183,14 +226,14 @@ function AmrIdSelect({ value, catalog, allowEmpty = false, pickLabel, emptyLabel
   const hasCatalog = (Array.isArray(catalog) ? catalog : []).some((amr) => amrIdOf(amr));
   const blankLabel = hasCatalog ? pickLabel : emptyLabel;
   return (
-    <select value={current} onChange={(event) => onPick(event.target.value.trim())}>
-      {allowEmpty || !current ? <option value="">{blankLabel}</option> : null}
-      {options.map((item) => (
-        <option key={item.id} value={item.id}>
-          {item.label}
-        </option>
-      ))}
-    </select>
+    <FilterSelect
+      value={current}
+      allowEmpty={allowEmpty || !current}
+      placeholder={blankLabel}
+      emptyLabel={blankLabel}
+      options={options.map((item) => ({ value: item.id, label: item.label }))}
+      onChange={(next) => onPick(String(next || "").trim())}
+    />
   );
 }
 
@@ -237,22 +280,451 @@ function wordLampImage(widget) {
   return { code, imageSrc: String(hit?.imageSrc || "").trim(), name: hit?.name || code };
 }
 
+function fontSizeDefault(kind) {
+  if (kind === "map") return 12;
+  if (kind === "datetime" || kind === "numeric") return 22;
+  if (kind === "wordlamp") return 18;
+  if (kind === "battery" || kind === "windowlog") return 12;
+  return 13;
+}
+
+function fontSizeShown(widget) {
+  const size = Math.round(Number(widget?.fontSize) || 0);
+  if (size >= 8) return Math.min(96, size);
+  return fontSizeDefault(widget?.kind);
+}
+
+function commitFontSize(value) {
+  const size = Math.round(Number(value));
+  if (!Number.isFinite(size)) return 13;
+  return Math.min(96, Math.max(8, size));
+}
+
+const FONT_FAMILIES = {
+  sans: 'system-ui, "Segoe UI", sans-serif',
+  serif: 'Georgia, "Times New Roman", serif',
+  mono: 'ui-monospace, Consolas, monospace',
+};
+
+function fontLook(widget) {
+  const style = {};
+  const classes = [];
+  const size = Math.round(Number(widget?.fontSize) || 0);
+  if (size >= 8) {
+    style["--mon-font-size"] = `${Math.min(96, size)}px`;
+    classes.push("is-font-size");
+  }
+  const weight = Math.round(Number(widget?.fontBold) || 0);
+  if (weight === 1 || weight === 2) {
+    style["--mon-font-weight"] = weight === 1 ? "700" : "400";
+    classes.push("is-font-weight");
+  }
+  if (widget?.fontItalic) {
+    style["--mon-font-style"] = "italic";
+    classes.push("is-font-style");
+  }
+  const deco = [widget?.fontUnderline ? "underline" : "", widget?.fontStrike ? "line-through" : ""].filter(Boolean).join(" ");
+  if (deco) {
+    style["--mon-font-deco"] = deco;
+    classes.push("is-font-deco");
+  }
+  if (widget?.fontUpper) classes.push("is-font-upper");
+  const align = widget?.fontAlign;
+  if (align === "left" || align === "center" || align === "right") classes.push("is-font-align", "is-align-" + align);
+  if (FONT_FAMILIES[widget?.fontFamily]) {
+    style["--mon-font-family"] = FONT_FAMILIES[widget.fontFamily];
+    classes.push("is-font-family");
+  }
+  const tracking = Math.round(Number(widget?.fontTracking) || 0);
+  if (tracking) {
+    style["--mon-font-tracking"] = `${Math.min(16, Math.max(-4, tracking))}px`;
+    classes.push("is-font-tracking");
+  }
+  const leading = Math.round(Number(widget?.fontLeading) || 0);
+  if (leading >= 80) {
+    style["--mon-font-leading"] = String(Math.min(220, leading) / 100);
+    classes.push("is-font-leading");
+  }
+  return { style, className: classes.join(" ") };
+}
+
+function fontPreviewStyle(widget) {
+  const weight = Number(widget?.fontBold) === 1 ? 700 : Number(widget?.fontBold) === 2 ? 400 : 650;
+  const deco = [widget?.fontUnderline ? "underline" : "", widget?.fontStrike ? "line-through" : ""].filter(Boolean).join(" ");
+  const align = widget?.fontAlign === "left" || widget?.fontAlign === "right" ? widget.fontAlign : "center";
+  const leading = Math.round(Number(widget?.fontLeading) || 0);
+  const style = {
+    fontSize: fontSizeShown(widget),
+    fontWeight: weight,
+    fontStyle: widget?.fontItalic ? "italic" : "normal",
+    textDecoration: deco || "none",
+    textAlign: align,
+    fontFamily: FONT_FAMILIES[widget?.fontFamily] || "inherit",
+    letterSpacing: `${Math.round(Number(widget?.fontTracking) || 0)}px`,
+    lineHeight: leading >= 80 ? leading / 100 : 1.25,
+    textTransform: widget?.fontUpper ? "uppercase" : "none",
+  };
+  if (widget?.kind === "map") {
+    const color = mapTitleColorOf(widget.mapTitleColor);
+    if (color) style.color = color;
+  } else if (widget?.frontColor) {
+    style.color = widget.frontColor;
+  }
+  return style;
+}
+
+function fontIsCustom(widget) {
+  const kind = widget?.kind;
+  const size = Math.round(Number(widget?.fontSize) || 0);
+  const sizeCustom = kind === "text" ? size !== 13 : kind === "map" ? size !== 12 : size >= 8;
+  const colorCustom =
+    kind === "map"
+      ? Boolean(mapTitleColorOf(widget?.mapTitleColor))
+      : String(widget?.frontColor || "") !== String(defaultFrontColor(kind) || "");
+  return (
+    sizeCustom ||
+    colorCustom ||
+    Number(widget?.fontBold) > 0 ||
+    Boolean(widget?.fontItalic || widget?.fontUnderline || widget?.fontStrike || widget?.fontUpper) ||
+    Boolean(widget?.fontAlign || widget?.fontFamily) ||
+    Boolean(Number(widget?.fontTracking) || 0) ||
+    Math.round(Number(widget?.fontLeading) || 0) >= 80
+  );
+}
+
+function fontResetPatch(kind) {
+  return {
+    fontSize: kind === "text" ? 13 : kind === "map" ? 12 : 0,
+    fontBold: 0,
+    fontItalic: false,
+    fontUnderline: false,
+    fontStrike: false,
+    fontUpper: false,
+    fontAlign: "",
+    fontFamily: "",
+    fontTracking: 0,
+    fontLeading: 0,
+    ...(kind === "map" ? { mapTitleColor: "" } : { frontColor: defaultFrontColor(kind) }),
+  };
+}
+
+function mapTitleColorOf(value) {
+  const raw = String(value || "").trim();
+  if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(raw)) return raw;
+  if (/^rgba?\([^)]+\)$/.test(raw)) return raw;
+  return "";
+}
+
 function isButtonOn(widget) {
   const value = widget?.on;
   return value === true || value === 1 || value === "1";
 }
 
+function cleanIdList(value) {
+  if (!Array.isArray(value)) return null;
+  return [...new Set(value.map((id) => String(id || "").trim()).filter(Boolean))];
+}
+
+function hideIdLists(widget) {
+  const on = cleanIdList(widget?.hideIdsOn);
+  const off = cleanIdList(widget?.hideIdsOff);
+  if (on || off) return { on: on || [], off: off || [] };
+  const legacy = cleanIdList(widget?.hideIds) || [];
+  return widget?.hideWhen === "on" ? { on: legacy, off: [] } : { on: [], off: legacy };
+}
+
+function activeHideIds(widget) {
+  const lists = hideIdLists(widget);
+  return isButtonOn(widget) ? lists.on : lists.off;
+}
+
+function hideListsPatch(widget, side, ids) {
+  const lists = hideIdLists(widget);
+  const self = String(widget?.id || "");
+  const next = [...new Set((ids || []).map((id) => String(id || "").trim()).filter((id) => id && id !== self))];
+  const on = side === "on" ? next : lists.on;
+  const off = side === "off" ? next : lists.off;
+  return {
+    hideIdsOn: on,
+    hideIdsOff: off,
+    hideIds: [...new Set([...on, ...off])],
+  };
+}
+
+function isBoundButton(node) {
+  return Boolean(node) && (node.kind === "button" || isCommandKind(node.kind) || isStartStopKind(node.kind));
+}
+
 function hiddenByButtons(widgets, running) {
   const set = new Set();
   if (!running) return set;
-  for (const widget of widgets || []) {
+  const list = widgets || [];
+  const byId = new Map(list.map((item) => [String(item.id), item]));
+
+  for (const widget of list) {
     if (widget.kind !== "button" || widget.mode !== "hidden") continue;
-    if (isButtonOn(widget)) continue;
-    for (const id of widget.hideIds || []) {
-      if (id && id !== widget.id) set.add(String(id));
+    for (const id of activeHideIds(widget)) {
+      const key = String(id || "").trim();
+      if (key && key !== String(widget.id)) set.add(key);
+    }
+  }
+
+  const queue = [...set];
+  const seen = new Set(queue);
+  while (queue.length) {
+    const id = queue.shift();
+    const node = byId.get(id);
+    if (!node || node.kind !== "button" || node.mode !== "hidden") continue;
+    const lists = hideIdLists(node);
+    for (const childId of [...lists.on, ...lists.off]) {
+      const key = String(childId || "").trim();
+      if (!key || key === String(node.id) || seen.has(key)) continue;
+      const child = byId.get(key);
+      if (!isBoundButton(child)) continue;
+      set.add(key);
+      seen.add(key);
+      queue.push(key);
     }
   }
   return set;
+}
+
+function nodeOptionLabel(item, t) {
+  const tool = findMonitorTool(item.kind);
+  const kind = (tool?.labelKey ? t(tool.labelKey) : tool?.label) || item.kind;
+  return `${kind} · ${item.name || item.text || String(item.id || "").slice(0, 8)}`;
+}
+
+function rankNode(label, query) {
+  const text = String(label || "").toLowerCase();
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return 0;
+  if (text.startsWith(q)) return 1;
+  const words = text.split(/[\s·,./_:-]+/);
+  if (words.some((word) => word.startsWith(q))) return 2;
+  if (text.includes(q)) return 3;
+  return -1;
+}
+
+function HideNodePicker({ widgets, settings, onChange, t, picking = false, onTogglePick, onPickSide }) {
+  const [side, setSide] = useState("on");
+  const [query, setQuery] = useState("");
+  const lists = hideIdLists(settings);
+  const selected = new Set(side === "off" ? lists.off : lists.on);
+  const options = (widgets || [])
+    .filter((item) => item.id !== settings.id)
+    .map((item) => ({ value: item.id, label: nodeOptionLabel(item, t) }))
+    .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: "base" }));
+  const shown = options
+    .map((item) => ({ item, rank: rankNode(item.label, query) }))
+    .filter((row) => row.rank >= 0)
+    .sort((a, b) => {
+      if (!String(query || "").trim()) return a.item.label.localeCompare(b.item.label, undefined, { numeric: true, sensitivity: "base" });
+      return a.rank - b.rank || a.item.label.localeCompare(b.item.label, undefined, { numeric: true, sensitivity: "base" });
+    })
+    .map((row) => row.item);
+
+  function choose(nextSide) {
+    setSide(nextSide);
+    setQuery("");
+    if (picking) onPickSide?.(nextSide);
+  }
+
+  function toggle(id) {
+    const current = side === "off" ? lists.off : lists.on;
+    const next = current.includes(id) ? current.filter((item) => item !== id) : [...current, id];
+    const on = side === "on" ? next : lists.on;
+    const off = side === "off" ? next : lists.off;
+    onChange({
+      hideIdsOn: on,
+      hideIdsOff: off,
+      hideIds: [...new Set([...on, ...off])],
+    });
+  }
+
+  return (
+    <div className="mon-hide-picker" onPointerDown={(event) => event.stopPropagation()}>
+      <div className="mon-settings-tabs" role="tablist" aria-label={t("mon.hideWhen")}>
+        <button
+          type="button"
+          className={"mon-settings-tab" + (side === "on" ? " is-on" : "")}
+          onClick={() => choose("on")}
+        >
+          <span className="mon-settings-tab-kicker">ON</span>
+          {t("mon.hideTabCount", { n: lists.on.length })}
+        </button>
+        <button
+          type="button"
+          className={"mon-settings-tab" + (side === "off" ? " is-on" : "")}
+          onClick={() => choose("off")}
+        >
+          <span className="mon-settings-tab-kicker">OFF</span>
+          {t("mon.hideTabCount", { n: lists.off.length })}
+        </button>
+      </div>
+      <label className="mon-prop">
+        <span>{t("mon.pickNodes")}</span>
+        <input
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder={t("mon.hideFilter")}
+        />
+      </label>
+      <div className="mon-hide-list" role="listbox" aria-multiselectable="true">
+        {shown.length ? (
+          shown.map((item) => {
+            const on = selected.has(item.value);
+            return (
+              <label key={item.value} className={"mon-hide-item" + (on ? " is-on" : "")}>
+                <input type="checkbox" checked={on} onChange={() => toggle(item.value)} />
+                <span>{item.label}</span>
+              </label>
+            );
+          })
+        ) : (
+          <p className="mon-settings-empty">{t("mon.hideNoMatch")}</p>
+        )}
+      </div>
+      <button
+        className={"btn btn-ghost mon-hide-pick-btn" + (picking ? " is-on" : "")}
+        type="button"
+        onClick={() => onTogglePick?.(side)}
+      >
+        {t("mon.hidePick")}
+      </button>
+      <p className="mon-settings-empty">
+        {picking ? t("mon.hidePickHint") : side === "on" ? t("mon.hideOnHint") : t("mon.hideOffHint")}
+      </p>
+    </div>
+  );
+}
+
+function buttonFaceName(widget, running) {
+  const on = Boolean(running) && isButtonOn(widget);
+  const picked = String((on ? widget?.nameOn : widget?.nameOff) || "").trim();
+  if (picked) return picked;
+  const fallback = String(widget?.text || "").trim();
+  if (fallback) return fallback;
+  return widget?.mode === "hidden" ? "Hidden" : "Button";
+}
+
+function buttonFaceIcon(widget, running) {
+  const on = Boolean(running) && isButtonOn(widget);
+  const side = String((on ? widget?.imageOn : widget?.imageOff) || "").trim();
+  if (side) return side;
+  return String(widget?.imageSrc || "").trim();
+}
+
+const BUTTON_ON_FILL = "#5eead4";
+
+function ButtonFaceTabs({ settings, onChange, onOpenLibrary, t }) {
+  const [side, setSide] = useState("off");
+  const nameField = side === "on" ? "nameOn" : "nameOff";
+  const iconField = side === "on" ? "imageOn" : "imageOff";
+  const ownIcon = String(settings[iconField] || "").trim();
+  const iconSrc = ownIcon || String(settings.imageSrc || "").trim();
+  return (
+    <div className="mon-hide-picker" onPointerDown={(event) => event.stopPropagation()}>
+      <div className="mon-settings-tabs" role="tablist" aria-label={t("mon.buttonFace")}>
+        <button
+          type="button"
+          className={"mon-settings-tab" + (side === "on" ? " is-on" : "")}
+          onClick={() => setSide("on")}
+        >
+          ON
+        </button>
+        <button
+          type="button"
+          className={"mon-settings-tab" + (side === "off" ? " is-on" : "")}
+          onClick={() => setSide("off")}
+        >
+          OFF
+        </button>
+      </div>
+      <label className="mon-prop">
+        <span>{t("mon.text")}</span>
+        <input
+          value={String(settings[nameField] || "")}
+          onChange={(event) => onChange({ [nameField]: event.target.value })}
+          placeholder={settings.text || (side === "on" ? "ON" : "OFF")}
+        />
+      </label>
+      <IconLibraryFields
+        imageSrc={iconSrc}
+        onOpen={() => onOpenLibrary(side)}
+        onClear={() => {
+          const patch = { [iconField]: "" };
+          if (!ownIcon) patch.imageSrc = "";
+          onChange(patch);
+        }}
+        t={t}
+      />
+      {side === "on" ? (
+        <label className="mon-prop">
+          <span>{t("mon.fillOn")}</span>
+          <div className="mon-color-row">
+            <input
+              type="color"
+              value={pickerHex(settings.fillOn, BUTTON_ON_FILL)}
+              onChange={(event) => onChange({ fillOn: event.target.value })}
+            />
+            <input
+              value={shownColor(settings.fillOn, BUTTON_ON_FILL)}
+              onChange={(event) => onChange({ fillOn: commitColorText(event.target.value) })}
+              placeholder="none"
+            />
+          </div>
+          <button
+            className={"btn btn-ghost mon-color-none" + (isNoneColor(settings.fillOn) ? " is-on" : "")}
+            type="button"
+            onClick={() => onChange({ fillOn: "transparent" })}
+          >
+            {t("mon.colorNone")}
+          </button>
+        </label>
+      ) : null}
+      <p className="mon-settings-empty">
+        {side === "on" ? t("mon.buttonFaceOn") : t("mon.buttonFaceOff")}
+      </p>
+    </div>
+  );
+}
+
+function NodeIdentityFields({ settings, onChange, t, multiline = false }) {
+  return (
+    <>
+      <label className="mon-prop">
+        <span>{t("mon.nodeName")}</span>
+        <input
+          value={settings.name || ""}
+          onChange={(event) => onChange({ name: event.target.value })}
+          placeholder={t("mon.nodeNamePh")}
+        />
+      </label>
+      <label className="mon-prop">
+        <span>{t("mon.text")}</span>
+        {multiline ? (
+          <textarea
+            rows={3}
+            value={settings.text || ""}
+            onChange={(event) => onChange({ text: event.target.value })}
+          />
+        ) : (
+          <input
+            value={settings.text || ""}
+            onChange={(event) => onChange({ text: event.target.value })}
+            placeholder={t("mon.nodeTextPh")}
+          />
+        )}
+      </label>
+    </>
+  );
+}
+
+function DrawCaption({ text }) {
+  const value = String(text || "").trim();
+  if (!value) return null;
+  return <span className="mon-draw-text">{value}</span>;
 }
 
 function revealingNow(revealUntil, id) {
@@ -273,6 +745,45 @@ function isModLetter(event, letter) {
 
 const RESIZE_HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 
+function SizeField({ label, value, min, onCommit }) {
+  const [text, setText] = useState(value == null ? "" : String(value));
+  useEffect(() => {
+    setText(value == null ? "" : String(value));
+  }, [value]);
+
+  function commit() {
+    const raw = String(text).trim();
+    if (!raw) {
+      setText(value == null ? "" : String(value));
+      return;
+    }
+    const next = Math.round(Number(raw));
+    if (!Number.isFinite(next)) {
+      setText(value == null ? "" : String(value));
+      return;
+    }
+    const sized = Math.max(min, next);
+    onCommit(sized);
+    setText(String(sized));
+  }
+
+  return (
+    <label className="mon-prop">
+      <span>{label}</span>
+      <input
+        type="number"
+        min={min}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+        }}
+      />
+    </label>
+  );
+}
+
 function minSize(kind) {
   if (kind === "pen" || kind === "arrow") return { w: 16, h: 16 };
   if (kind === "rect" || kind === "ellipse" || kind === "note") return { w: 24, h: 24 };
@@ -280,6 +791,7 @@ function minSize(kind) {
   if (kind === "lamp") return { w: 20, h: 20 };
   if (kind === "image") return { w: 48, h: 36 };
   if (kind === "numeric") return { w: 64, h: 32 };
+  if (kind === "windowlog") return { w: 180, h: 120 };
   return { w: 28, h: 18 };
 }
 
@@ -326,6 +838,7 @@ function defaultFillColor(kind, theme = currentTheme()) {
   if (kind === "line") return theme === "light" ? "#8e96ff" : "#94a3b8";
   if (kind === "note") return theme === "light" ? "#fff3bf" : "#3d3420";
   if (kind === "rect" || kind === "ellipse") return theme === "light" ? "rgba(77, 85, 243, 0.12)" : "rgba(94, 234, 212, 0.12)";
+  if (kind === "windowlog") return theme === "light" ? "#f4f6fb" : "#101820";
   return "transparent";
 }
 
@@ -334,6 +847,7 @@ function defaultBorderColor(kind, theme = currentTheme()) {
   if (kind === "line" || kind === "pen" || kind === "arrow") return "transparent";
   if (kind === "rect" || kind === "ellipse" || kind === "note") return theme === "light" ? "#4d55f3" : "#5eead4";
   if (kind === "lamp" || kind === "image") return theme === "light" ? "#8e96ff" : "#64748b";
+  if (kind === "windowlog") return theme === "light" ? "#4d55f3" : "#5eead4";
   return "transparent";
 }
 
@@ -367,6 +881,81 @@ function toColorInput(value, fallback) {
   return fallback;
 }
 
+function parseCssColor(value) {
+  const raw = String(value || "").trim();
+  if (!raw || raw.toLowerCase() === "transparent" || raw.toLowerCase() === "none") return null;
+  const hex = /^#/.test(raw) ? toColorInput(raw, "") : "";
+  if (/^#[0-9a-fA-F]{6}$/.test(hex)) {
+    return {
+      r: parseInt(hex.slice(1, 3), 16),
+      g: parseInt(hex.slice(3, 5), 16),
+      b: parseInt(hex.slice(5, 7), 16),
+      a: 1,
+      hex,
+    };
+  }
+  const rgba = raw.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([0-9.]+)\s*)?\)$/i);
+  if (!rgba) return null;
+  const r = Math.min(255, Math.max(0, Number(rgba[1]) || 0));
+  const g = Math.min(255, Math.max(0, Number(rgba[2]) || 0));
+  const b = Math.min(255, Math.max(0, Number(rgba[3]) || 0));
+  const a = rgba[4] == null ? 1 : Math.min(1, Math.max(0, Number(rgba[4]) || 0));
+  return {
+    r,
+    g,
+    b,
+    a,
+    hex: `#${[r, g, b].map((part) => Math.round(part).toString(16).padStart(2, "0")).join("")}`,
+  };
+}
+
+function colorWithAlpha(value, alpha, fallback) {
+  const parsed = parseCssColor(value) || parseCssColor(fallback);
+  if (!parsed) return "transparent";
+  const a = Math.round(Math.min(1, Math.max(0, alpha)) * 100) / 100;
+  if (a <= 0) return `rgba(${parsed.r}, ${parsed.g}, ${parsed.b}, 0)`;
+  if (a >= 1) return parsed.hex;
+  return `rgba(${parsed.r}, ${parsed.g}, ${parsed.b}, ${a})`;
+}
+
+function colorAlphaPercent(value) {
+  const raw = String(value || "").trim().toLowerCase();
+  if (raw === "transparent" || raw === "none") return 0;
+  const parsed = parseCssColor(value);
+  if (!parsed) return 100;
+  return Math.round(parsed.a * 100);
+}
+
+function pickerHex(value, fallback) {
+  return parseCssColor(value)?.hex || toColorInput(fallback, "#12353a");
+}
+
+function paintColor(value, fallback) {
+  const raw = String(value || "").trim().toLowerCase();
+  if (raw === "transparent" || raw === "none") return "transparent";
+  const parsed = parseCssColor(value);
+  if (!parsed) return fallback;
+  if (parsed.a >= 1) return parsed.hex;
+  return `rgba(${parsed.r}, ${parsed.g}, ${parsed.b}, ${parsed.a})`;
+}
+
+function shownColor(value, fallback) {
+  const raw = String(value || "").trim().toLowerCase();
+  if (raw === "transparent" || raw === "none") return "none";
+  return value || fallback;
+}
+
+function isNoneColor(value) {
+  const raw = String(value || "").trim().toLowerCase();
+  return raw === "transparent" || raw === "none";
+}
+
+function commitColorText(value) {
+  const raw = String(value || "").trim();
+  if (!raw || raw.toLowerCase() === "none" || raw.toLowerCase() === "transparent") return "transparent";
+  return raw;
+}
+
 function widgetBox(item) {
   return {
     id: item.id,
@@ -375,6 +964,70 @@ function widgetBox(item) {
     w: Math.max(1, Number(item.w) || 1),
     h: Math.max(1, Number(item.h) || 1),
   };
+}
+
+function boxesIntersect(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+function selectionBounds(list, ids) {
+  const idSet = new Set(ids);
+  const boxes = (list || []).filter((item) => idSet.has(item.id)).map(widgetBox);
+  if (!boxes.length) return null;
+  const x = Math.min(...boxes.map((item) => item.x));
+  const y = Math.min(...boxes.map((item) => item.y));
+  const right = Math.max(...boxes.map((item) => item.x + item.w));
+  const bottom = Math.max(...boxes.map((item) => item.y + item.h));
+  return { x, y, w: right - x, h: bottom - y };
+}
+
+function marqueeBox(x0, y0, x1, y1) {
+  return {
+    x: Math.min(x0, x1),
+    y: Math.min(y0, y1),
+    w: Math.abs(x1 - x0),
+    h: Math.abs(y1 - y0),
+  };
+}
+
+function savedGroupIds(list, widget) {
+  const gid = String(widget?.groupId || "").trim();
+  if (!gid) return [];
+  const ids = (list || []).filter((item) => String(item.groupId || "").trim() === gid).map((item) => item.id);
+  return ids.length > 1 ? ids : [];
+}
+
+function widgetGroups(list) {
+  const map = new Map();
+  for (const item of list || []) {
+    const gid = String(item.groupId || "").trim();
+    if (!gid) continue;
+    const bucket = map.get(gid) || [];
+    bucket.push(item);
+    map.set(gid, bucket);
+  }
+  return [...map.entries()]
+    .filter(([, items]) => items.length > 1)
+    .map(([id, items]) => ({
+      id,
+      ids: items.map((item) => item.id),
+      box: selectionBounds(items, items.map((item) => item.id)),
+    }))
+    .filter((group) => group.box);
+}
+
+function normalizeWidgetGroups(list) {
+  const counts = new Map();
+  for (const item of list || []) {
+    const gid = String(item.groupId || "").trim();
+    if (!gid) continue;
+    counts.set(gid, (counts.get(gid) || 0) + 1);
+  }
+  return (list || []).map((item) => {
+    const gid = String(item.groupId || "").trim();
+    if (!gid || (counts.get(gid) || 0) > 1) return item;
+    return { ...item, groupId: "" };
+  });
 }
 
 function bringWidgetsToFront(list, ids) {
@@ -458,7 +1111,10 @@ function widgetFrameStyle(widget, theme = currentTheme()) {
     borderRadius: shape === "ellipse" ? "50%" : radius,
     transform: widget.rotation ? `rotate(${widget.rotation}deg)` : undefined,
     background: strokeOnly ? "transparent" : fill,
-    border: strokeOnly || border === "transparent" ? "1px solid transparent" : `1px solid ${border}`,
+    border:
+      strokeOnly || (widget.kind === "map" && widget.showFrame === false) || isTransparentColor(border)
+        ? "1px solid transparent"
+        : `1px solid ${border}`,
     color: readableFrontColor(widget.frontColor, fill, widget.kind, theme),
     boxSizing: "border-box",
     overflow: widget.kind === "image" || widget.kind === "pen" || widget.kind === "arrow" ? "visible" : widget.kind === "note" ? "hidden" : undefined,
@@ -506,6 +1162,15 @@ function ToolIcon({ kind }) {
       </svg>
     );
   }
+  if (kind === "map") {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+        <rect x="3" y="4" width="18" height="16" rx="2" />
+        <path d="M3 15l5-4 4 3 4-5 5 4" />
+        <circle cx="8" cy="9" r="1.2" fill="currentColor" stroke="none" />
+      </svg>
+    );
+  }
   if (kind === "button") {
     return (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
@@ -518,6 +1183,14 @@ function ToolIcon({ kind }) {
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
         <circle cx="12" cy="13" r="7" />
         <path d="M12 10v3.5l2 1.5M9 4h6" />
+      </svg>
+    );
+  }
+  if (kind === "windowlog") {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+        <rect x="3" y="4" width="18" height="16" rx="2" />
+        <path d="M7 9h10M7 13h10M7 17h6" />
       </svg>
     );
   }
@@ -687,7 +1360,8 @@ function hiddenInnerButtonIds(widgets, hiddenButtonId) {
   );
   if (!hidden) return [];
   const inner = new Set();
-  for (const id of hidden.hideIds || []) {
+  const lists = hideIdLists(hidden);
+  for (const id of [...lists.on, ...lists.off]) {
     const key = String(id || "").trim();
     if (!key || key === hidden.id) continue;
     const node = (widgets || []).find((item) => item.id === key);
@@ -697,17 +1371,39 @@ function hiddenInnerButtonIds(widgets, hiddenButtonId) {
   return [...inner];
 }
 
+function amrShownOffline(amrId, running, amrs, widgets) {
+  if (!running) return false;
+  const wanted = String(amrId || "").trim();
+  if (!wanted) return false;
+  const listed = (Array.isArray(amrs) ? amrs : []).find((item) => String(item.id) === wanted) || null;
+  if (listed) return false;
+  const saved = (widgets || []).some((item) => {
+    if (item.kind !== "amrmonitor") return false;
+    if (String(item.amrId || "1").trim() !== wanted) return false;
+    const live = item.live;
+    return Boolean(live) && String(live.amrId || live.id || "") === wanted;
+  });
+  return !saved;
+}
+
 function idsLockedByWindowLamps(widgets, running, ioStatus, windows, programs, amrs, conWindowRows) {
   const locked = new Set();
-  if (!running) return locked;
+  const offline = new Set();
+  if (!running) return { locked, offline };
   for (const lamp of widgets || []) {
     const hid = String(lamp.hiddenButtonId || "").trim();
     if (!isLampWindowBind(lamp) || !hid) continue;
-    if (!lampIsOn(lamp, ioStatus, windows, programs, amrs, conWindowRows)) continue;
-    locked.add(hid);
-    for (const id of hiddenInnerButtonIds(widgets, hid)) locked.add(id);
+    const lampOn = lampIsOn(lamp, ioStatus, windows, programs, amrs, conWindowRows);
+    const amrOffline = amrShownOffline(lamp.amrId, running, amrs, widgets);
+    if (!lampOn && !amrOffline) continue;
+    const mark = (id) => {
+      locked.add(id);
+      if (amrOffline) offline.add(id);
+    };
+    mark(hid);
+    for (const id of hiddenInnerButtonIds(widgets, hid)) mark(id);
   }
-  return locked;
+  return { locked, offline };
 }
 
 function amrIdsFromRows(rows) {
@@ -802,10 +1498,298 @@ function nextProgramName(widgets, excludeId = "") {
   return name;
 }
 
+const IMAGE_ADJUST_DEFAULTS = {
+  imageBlur: 0,
+  imageSharp: 0,
+  imageBright: 100,
+  imageContrast: 100,
+  imageSaturate: 100,
+  imageFade: 100,
+  imageGray: 0,
+};
+
+const IMAGE_ADJUST_LIMITS = {
+  imageBlur: [0, 24],
+  imageSharp: [0, 100],
+  imageBright: [0, 200],
+  imageContrast: [0, 200],
+  imageSaturate: [0, 200],
+  imageFade: [0, 100],
+  imageGray: [0, 100],
+};
+
+function imageAdjustValue(widget, key) {
+  const n = Math.round(Number(widget?.[key]));
+  if (!Number.isFinite(n)) return IMAGE_ADJUST_DEFAULTS[key];
+  const [min, max] = IMAGE_ADJUST_LIMITS[key];
+  return Math.min(max, Math.max(min, n));
+}
+
+function clampImageAdjust(key, value) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return IMAGE_ADJUST_DEFAULTS[key];
+  const [min, max] = IMAGE_ADJUST_LIMITS[key];
+  return Math.min(max, Math.max(min, n));
+}
+
+function imageSharpFilterId(id, scope) {
+  const safe = String(id || "img").replace(/[^A-Za-z0-9_-]/g, "");
+  return `mon-sharp-${scope}-${safe}`;
+}
+
+function imageSharpKernel(amount) {
+  const k = Math.max(0, Math.min(100, amount)) / 100;
+  const edge = (-k).toFixed(3);
+  const center = (1 + 4 * k).toFixed(3);
+  return `0 ${edge} 0 ${edge} ${center} ${edge} 0 ${edge} 0`;
+}
+
+function imageFilterCss(widget, scope) {
+  const blur = imageAdjustValue(widget, "imageBlur");
+  const sharp = imageAdjustValue(widget, "imageSharp");
+  const bright = imageAdjustValue(widget, "imageBright");
+  const contrast = imageAdjustValue(widget, "imageContrast");
+  const saturate = imageAdjustValue(widget, "imageSaturate");
+  const gray = imageAdjustValue(widget, "imageGray");
+  const parts = [];
+  if (blur > 0) parts.push(`blur(${blur}px)`);
+  if (bright !== 100) parts.push(`brightness(${bright}%)`);
+  if (contrast !== 100) parts.push(`contrast(${contrast}%)`);
+  if (saturate !== 100) parts.push(`saturate(${saturate}%)`);
+  if (gray > 0) parts.push(`grayscale(${gray}%)`);
+  if (sharp > 0) parts.push(`url(#${imageSharpFilterId(widget.id, scope)})`);
+  return parts.join(" ");
+}
+
+function imageChanged(widget) {
+  return Object.keys(IMAGE_ADJUST_DEFAULTS).some((key) => imageAdjustValue(widget, key) !== IMAGE_ADJUST_DEFAULTS[key]);
+}
+
+function FilteredImage({ widget, className, scope }) {
+  const fade = imageAdjustValue(widget, "imageFade");
+  const sharp = imageAdjustValue(widget, "imageSharp");
+  const filter = imageFilterCss(widget, scope);
+  return (
+    <>
+      {sharp > 0 ? (
+        <svg className="mon-image-filter-def" aria-hidden="true" focusable="false">
+          <filter id={imageSharpFilterId(widget.id, scope)} colorInterpolationFilters="sRGB">
+            <feConvolveMatrix preserveAlpha="true" kernelMatrix={imageSharpKernel(sharp)} />
+          </filter>
+        </svg>
+      ) : null}
+      <img
+        className={className}
+        src={widget.imageSrc}
+        alt=""
+        draggable={false}
+        style={{
+          ...(filter ? { filter } : null),
+          ...(fade < 100 ? { opacity: fade / 100 } : null),
+        }}
+      />
+    </>
+  );
+}
+
+function FontEditFields({ settings, onChange, t }) {
+  const size = fontSizeShown(settings);
+  const tracking = Math.round(Number(settings.fontTracking) || 0);
+  const leading = Math.round(Number(settings.fontLeading) || 0);
+  const map = settings.kind === "map";
+  const color = map
+    ? toColorInput(settings.mapTitleColor, "#e8eef7")
+    : toColorInput(settings.frontColor, toColorInput(defaultFrontColor(settings.kind), "#e8eef7"));
+  const align = settings.fontAlign || "";
+  const marks = [
+    ["fontBold", "mon.fontBold", "is-bold", Number(settings.fontBold) === 1],
+    ["fontItalic", "mon.fontItalic", "is-italic", Boolean(settings.fontItalic)],
+    ["fontUnderline", "mon.fontUnderline", "is-under", Boolean(settings.fontUnderline)],
+    ["fontStrike", "mon.fontStrike", "is-strike", Boolean(settings.fontStrike)],
+    ["fontUpper", "mon.fontUpper", "is-upper", Boolean(settings.fontUpper)],
+  ];
+  return (
+    <>
+      <div className="mon-font-preview" style={fontPreviewStyle(settings)}>
+        {String(settings.text || "").trim() || "Aa"}
+      </div>
+      <div className="mon-font-tools" role="group" aria-label={t("mon.fontEdit")}>
+        {marks.map(([key, label, cls, on]) => (
+          <button
+            key={key}
+            className={"btn btn-ghost mon-font-tool " + cls + (on ? " is-on" : "")}
+            type="button"
+            aria-pressed={on}
+            onClick={() => onChange(key === "fontBold" ? { fontBold: on ? 2 : 1 } : { [key]: !on })}
+          >
+            {t(label)}
+          </button>
+        ))}
+      </div>
+      <div className="mon-font-tools" role="group" aria-label={t("mon.fontAlign")}>
+        {[
+          ["left", "mon.fontLeft"],
+          ["center", "mon.fontCenter"],
+          ["right", "mon.fontRight"],
+        ].map(([key, label]) => (
+          <button
+            key={key}
+            className={"btn btn-ghost mon-font-tool" + (align === key ? " is-on" : "")}
+            type="button"
+            aria-pressed={align === key}
+            onClick={() => onChange({ fontAlign: align === key ? "" : key })}
+          >
+            {t(label)}
+          </button>
+        ))}
+      </div>
+      <label className="mon-prop">
+        <span>{t("mon.fontFamily")}</span>
+        <select value={settings.fontFamily || ""} onChange={(event) => onChange({ fontFamily: event.target.value })}>
+          <option value="">{t("mon.fontFamilyAuto")}</option>
+          <option value="sans">{t("mon.fontSans")}</option>
+          <option value="serif">{t("mon.fontSerif")}</option>
+          <option value="mono">{t("mon.fontMono")}</option>
+        </select>
+      </label>
+      <label className="mon-prop">
+        <span>{t("mon.fontSize")}</span>
+        <div className="mon-font-size-row">
+          <input
+            type="range"
+            min="8"
+            max="96"
+            value={size}
+            onChange={(event) => onChange({ fontSize: commitFontSize(event.target.value) })}
+          />
+          <input
+            type="number"
+            min="8"
+            max="96"
+            value={size}
+            onChange={(event) => onChange({ fontSize: commitFontSize(event.target.value) })}
+          />
+        </div>
+      </label>
+      <label className="mon-prop">
+        <span>{t("mon.fontTracking", { n: tracking })}</span>
+        <div className="mon-font-size-row">
+          <input
+            type="range"
+            min="-4"
+            max="16"
+            value={tracking}
+            onChange={(event) => onChange({ fontTracking: Math.min(16, Math.max(-4, Math.round(Number(event.target.value) || 0))) })}
+          />
+          <input
+            type="number"
+            min="-4"
+            max="16"
+            value={tracking}
+            onChange={(event) => onChange({ fontTracking: Math.min(16, Math.max(-4, Math.round(Number(event.target.value) || 0))) })}
+          />
+        </div>
+      </label>
+      <label className="mon-prop">
+        <span>{leading >= 80 ? t("mon.fontLeading", { n: leading }) : t("mon.fontLeading", { n: t("mon.fontAuto") })}</span>
+        <div className="mon-font-size-row">
+          <input
+            type="range"
+            min="0"
+            max="200"
+            step="10"
+            value={leading >= 80 ? leading : 0}
+            onChange={(event) => {
+              const next = Math.round(Number(event.target.value) || 0);
+              onChange({ fontLeading: next >= 80 ? Math.min(200, next) : 0 });
+            }}
+          />
+          <input
+            type="number"
+            min="0"
+            max="200"
+            value={leading >= 80 ? leading : 0}
+            onChange={(event) => {
+              const next = Math.round(Number(event.target.value) || 0);
+              onChange({ fontLeading: next >= 80 ? Math.min(200, next) : 0 });
+            }}
+          />
+        </div>
+      </label>
+      <label className="mon-prop">
+        <span>{map ? t("mon.mapTitleColor") : t("mon.frontColor")}</span>
+        <div className="mon-color-row">
+          <input
+            type="color"
+            value={color}
+            onChange={(event) => onChange(map ? { mapTitleColor: event.target.value } : { frontColor: event.target.value })}
+          />
+          <input
+            value={map ? settings.mapTitleColor || "" : settings.frontColor || defaultFrontColor(settings.kind)}
+            onChange={(event) => onChange(map ? { mapTitleColor: event.target.value } : { frontColor: event.target.value })}
+            placeholder={map ? t("mon.mapTitleColorAuto") : "#e8eef7"}
+          />
+        </div>
+      </label>
+      {fontIsCustom(settings) ? (
+        <button className="btn btn-ghost" type="button" onClick={() => onChange(fontResetPatch(settings.kind))}>
+          {t("mon.fontReset")}
+        </button>
+      ) : null}
+    </>
+  );
+}
+
+function ImageAdjustFields({ settings, onChange, t }) {
+  const rows = [
+    ["imageBlur", "mon.imageBlur", 0, 24],
+    ["imageSharp", "mon.imageSharp", 0, 100],
+    ["imageContrast", "mon.imageContrast", 0, 200],
+    ["imageBright", "mon.imageBright", 0, 200],
+    ["imageSaturate", "mon.imageSaturate", 0, 200],
+    ["imageFade", "mon.imageFade", 0, 100],
+    ["imageGray", "mon.imageGray", 0, 100],
+  ];
+  return (
+    <>
+      {rows.map(([key, label, min, max]) => {
+        const value = imageAdjustValue(settings, key);
+        return (
+          <label className="mon-prop" key={key}>
+            <span>{t(label, { n: value })}</span>
+            <div className="mon-delay-row">
+              <input
+                type="range"
+                min={min}
+                max={max}
+                value={value}
+                onChange={(event) => onChange({ [key]: clampImageAdjust(key, event.target.value) })}
+              />
+              <input
+                type="number"
+                min={min}
+                max={max}
+                value={value}
+                onChange={(event) => onChange({ [key]: clampImageAdjust(key, event.target.value) })}
+              />
+            </div>
+          </label>
+        );
+      })}
+      {imageChanged(settings) ? (
+        <button className="btn btn-ghost" type="button" onClick={() => onChange({ ...IMAGE_ADJUST_DEFAULTS })}>
+          {t("mon.imageAdjustReset")}
+        </button>
+      ) : null}
+    </>
+  );
+}
+
 function createWidget(kind, x, y, widgets = []) {
   const size = SIZES[kind] || { w: 80, h: 32 };
   return {
     id: newId(),
+    groupId: "",
     kind,
     name: kind === "button" ? nextButtonName(widgets) : "",
     x: Math.round(x - size.w / 2),
@@ -827,6 +1811,14 @@ function createWidget(kind, x, y, widgets = []) {
     checkLift: false,
     checkLiftStatus: "EMPTY",
     hideIds: [],
+    hideIdsOn: [],
+    hideIdsOff: [],
+    hideWhen: "off",
+    nameOn: "",
+    nameOff: "",
+    imageOn: "",
+    imageOff: "",
+    fillOn: "",
     setWordId: "",
     setValue: "",
     hiddenButtonId: "",
@@ -851,9 +1843,28 @@ function createWidget(kind, x, y, widgets = []) {
     fillColor: defaultFillColor(kind),
     borderColor: defaultBorderColor(kind),
     frontColor: defaultFrontColor(kind),
+    fontSize: kind === "text" ? 13 : kind === "map" ? 12 : 0,
+    fontBold: 0,
+    fontItalic: false,
+    fontUnderline: false,
+    fontStrike: false,
+    fontUpper: false,
+    fontAlign: "",
+    fontFamily: "",
+    fontTracking: 0,
+    fontLeading: 0,
+    showMapName: kind === "map",
+    showFrame: kind === "map",
+    mapTitleColor: "",
     amrId: needsAmrId(kind) ? "1" : "",
     points: [],
     strokeWidth: isDrawKind(kind) ? 3 : 0,
+    cropMinX: "",
+    cropMaxX: "",
+    cropMinY: "",
+    cropMaxY: "",
+    showPointLabels: kind === "map",
+    ...(kind === "image" ? IMAGE_ADJUST_DEFAULTS : {}),
   };
 }
 
@@ -1013,7 +2024,11 @@ function alignToBoard(point, refPoints) {
   return { ...point, x, y };
 }
 
-function toScreenFromBounds(bounds, x, y, mapW, mapH) {
+function mapInset(mapW, mapH, pad) {
+  return Math.min(pad, Math.max(8, Math.floor(Math.min(mapW, mapH) / 2) - 12));
+}
+
+function toScreenFromBounds(bounds, x, y, mapW, mapH, pad = MAP_PAD) {
   if (!bounds) return { x: mapW / 2, y: mapH / 2 };
   let { minX, maxX, minY, maxY } = bounds;
   if (minX === maxX) {
@@ -1024,15 +2039,83 @@ function toScreenFromBounds(bounds, x, y, mapW, mapH) {
     minY -= 1;
     maxY += 1;
   }
-  const scale = Math.min((mapW - MAP_PAD * 2) / (maxX - minX), (mapH - MAP_PAD * 2) / (maxY - minY));
+  const inset = mapInset(mapW, mapH, pad);
+  const scale = Math.min((mapW - inset * 2) / (maxX - minX), (mapH - inset * 2) / (maxY - minY));
   return {
-    x: MAP_PAD + (x - minX) * scale,
-    y: mapH - MAP_PAD - (y - minY) * scale,
+    x: inset + (x - minX) * scale,
+    y: mapH - inset - (y - minY) * scale,
   };
 }
 
+function toWorldFromScreen(bounds, sx, sy, mapW, mapH, pad = MAP_PAD) {
+  if (!bounds) return null;
+  let { minX, maxX, minY, maxY } = bounds;
+  if (minX === maxX) {
+    minX -= 1;
+    maxX += 1;
+  }
+  if (minY === maxY) {
+    minY -= 1;
+    maxY += 1;
+  }
+  const inset = mapInset(mapW, mapH, pad);
+  const scale = Math.min((mapW - inset * 2) / (maxX - minX), (mapH - inset * 2) / (maxY - minY));
+  if (!Number.isFinite(scale) || scale === 0) return null;
+  return {
+    x: minX + (sx - inset) / scale,
+    y: minY + (mapH - inset - sy) / scale,
+  };
+}
+
+function roundCoord(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+function cropFromPixels(x0, y0, x1, y1, bounds, width, height, pad) {
+  const left = Math.min(x0, x1);
+  const right = Math.max(x0, x1);
+  const top = Math.min(y0, y1);
+  const bottom = Math.max(y0, y1);
+  if (right - left < 8 || bottom - top < 8) return null;
+  const a = toWorldFromScreen(bounds, left, bottom, width, height, pad);
+  const b = toWorldFromScreen(bounds, right, top, width, height, pad);
+  if (!a || !b) return null;
+  return {
+    cropMinX: roundCoord(Math.min(a.x, b.x)),
+    cropMaxX: roundCoord(Math.max(a.x, b.x)),
+    cropMinY: roundCoord(Math.min(a.y, b.y)),
+    cropMaxY: roundCoord(Math.max(a.y, b.y)),
+  };
+}
+
+function cropScreenBox(source, bounds, width, height, pad) {
+  const minX = cropNumber(source?.cropMinX);
+  const maxX = cropNumber(source?.cropMaxX);
+  const minY = cropNumber(source?.cropMinY);
+  const maxY = cropNumber(source?.cropMaxY);
+  if (![minX, maxX, minY, maxY].every((n) => n != null) || !(maxX > minX) || !(maxY > minY) || !bounds) return null;
+  const a = toScreenFromBounds(bounds, minX, maxY, width, height, pad);
+  const b = toScreenFromBounds(bounds, maxX, minY, width, height, pad);
+  return {
+    x: Math.min(a.x, b.x),
+    y: Math.min(a.y, b.y),
+    w: Math.abs(b.x - a.x),
+    h: Math.abs(b.y - a.y),
+  };
+}
+
+function CropRect({ box, active = false }) {
+  if (!box || !(box.w > 1) || !(box.h > 1)) return null;
+  return (
+    <div
+      className={"mon-crop-rect" + (active ? " is-active" : "")}
+      style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
+    />
+  );
+}
+
 function boardSizeForBounds(bounds, fallback = DEFAULT_BOARD) {
-  if (!bounds) return { w: fallback.w, h: fallback.h, custom: false, showPointLabels: fallback.showPointLabels !== false };
+  if (!bounds) return clampBoard({ ...fallback, custom: false });
   const spanX = Math.max(1e-6, bounds.maxX - bounds.minX);
   const spanY = Math.max(1e-6, bounds.maxY - bounds.minY);
   const aspect = spanX / spanY;
@@ -1042,6 +2125,8 @@ function boardSizeForBounds(bounds, fallback = DEFAULT_BOARD) {
       h: Math.round(AUTO_LONG_SIDE / aspect),
       custom: false,
       showPointLabels: fallback.showPointLabels !== false,
+      showFrame: fallback.showFrame !== false,
+      ...cropFields(fallback),
     });
   }
   return clampBoard({
@@ -1049,6 +2134,8 @@ function boardSizeForBounds(bounds, fallback = DEFAULT_BOARD) {
     h: AUTO_LONG_SIDE,
     custom: false,
     showPointLabels: fallback.showPointLabels !== false,
+    showFrame: fallback.showFrame !== false,
+    ...cropFields(fallback),
   });
 }
 
@@ -1068,6 +2155,125 @@ function expandBounds(prev, points) {
     };
   }
   return next;
+}
+
+function viewBounds(full, crop) {
+  const next = {
+    minX: crop?.minX ?? full?.minX,
+    maxX: crop?.maxX ?? full?.maxX,
+    minY: crop?.minY ?? full?.minY,
+    maxY: crop?.maxY ?? full?.maxY,
+  };
+  if (![next.minX, next.maxX, next.minY, next.maxY].every((n) => Number.isFinite(n))) return full;
+  if (!(next.maxX > next.minX) || !(next.maxY > next.minY)) return full;
+  return next;
+}
+
+function insideWindow(x, y, bounds) {
+  if (!bounds) return true;
+  return x >= bounds.minX && x <= bounds.maxX && y >= bounds.minY && y <= bounds.maxY;
+}
+
+function mapWorldBounds(mapPoints, amrs, running) {
+  const alignedAmrs = (Array.isArray(amrs) ? amrs : [])
+    .map((amr) => alignToBoard(amr, mapPoints))
+    .filter(Boolean);
+  const routeWorld = running
+    ? alignedAmrs.flatMap((amr) =>
+        collectRoutePoints(amr.unFinishRoute)
+          .map((point) => alignToBoard(point, mapPoints))
+          .filter(Boolean)
+      )
+    : [];
+  return {
+    alignedAmrs,
+    full: expandBounds(null, [...mapPoints, ...(running ? alignedAmrs : []), ...routeWorld]),
+  };
+}
+
+function projectMap(mapPoints, amrs, running, bounds, width, height, pad = MAP_PAD) {
+  const alignedAmrs = (Array.isArray(amrs) ? amrs : [])
+    .map((amr) => alignToBoard(amr, mapPoints))
+    .filter(Boolean);
+  const points = (mapPoints || [])
+    .filter((point) => insideWindow(point.x, point.y, bounds))
+    .map((point, index) => {
+      const screen = toScreenFromBounds(bounds, point.x, point.y, width, height, pad);
+      return { ...point, sx: screen.x, sy: screen.y, key: point.code || `${point.x},${point.y},${index}` };
+    });
+  const markers = running
+    ? alignedAmrs
+        .filter((amr) => insideWindow(amr.x, amr.y, bounds))
+        .map((amr) => {
+          const screen = toScreenFromBounds(bounds, amr.x, amr.y, width, height, pad);
+          return { ...amr, sx: screen.x, sy: screen.y };
+        })
+    : [];
+  const routes = running
+    ? alignedAmrs
+        .map((amr) => {
+          const path = collectRoutePoints(amr.unFinishRoute)
+            .map((point) => alignToBoard(point, mapPoints))
+            .filter(Boolean);
+          if (Number.isFinite(amr.x) && Number.isFinite(amr.y)) {
+            const first = path[0];
+            if (!first || Math.abs(first.x - amr.x) > 0.05 || Math.abs(first.y - amr.y) > 0.05) {
+              path.unshift({ x: amr.x, y: amr.y });
+            }
+          }
+          if (path.length < 2) return null;
+          if (!path.some((point) => insideWindow(point.x, point.y, bounds))) return null;
+          const d = path
+            .map((point) => toScreenFromBounds(bounds, point.x, point.y, width, height, pad))
+            .map((point, index) => `${index ? "L" : "M"} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`)
+            .join(" ");
+          return d ? { id: amr.id, d } : null;
+        })
+        .filter(Boolean)
+    : [];
+  return { points, amrs: markers, routes };
+}
+
+function MapMarker({ amr }) {
+  return (
+    <div
+      className="mon-amr"
+      style={{ left: amr.sx, top: amr.sy }}
+      title={`${amr.name || amr.id} (${amr.x}, ${amr.y})`}
+    >
+      <img className="mon-amr-icon" src={agvIcon} alt="" style={{ transform: `rotate(${amr.theta}rad)` }} />
+      <span className="mon-amr-name">{amr.name || amr.id}</span>
+    </div>
+  );
+}
+
+function MapScene({ scene, width, height, showLabels, pointWord, floatMarkers }) {
+  return (
+    <>
+      <div className="mon-map-clip">
+        {scene.points.map((point) => (
+          <div
+            key={point.key}
+            className={"mon-park" + (point.isPark ? "" : " is-vertex")}
+            style={{ left: point.sx, top: point.sy }}
+            title={`${point.code || pointWord} (${point.x}, ${point.y})`}
+          >
+            <span className="mon-park-dot" />
+            {showLabels && point.code ? <span className="mon-park-code">{point.code}</span> : null}
+          </div>
+        ))}
+        {scene.routes.length ? (
+          <svg className="mon-route-layer" width={width} height={height} aria-hidden="true">
+            {scene.routes.map((route) => (
+              <path key={route.id} className="mon-route-line" d={route.d} />
+            ))}
+          </svg>
+        ) : null}
+        {floatMarkers ? null : scene.amrs.map((amr) => <MapMarker key={amr.id} amr={amr} />)}
+      </div>
+      {floatMarkers ? scene.amrs.map((amr) => <MapMarker key={amr.id} amr={amr} />) : null}
+    </>
+  );
 }
 
 function pickAmr(amrs, amrId) {
@@ -1122,6 +2328,30 @@ function batteryLevel(value) {
   };
 }
 
+function pressAfterSlide(event, fire, slideRef) {
+  if (event.button != null && event.button !== 0) return;
+  event.stopPropagation();
+  const pointerId = event.pointerId;
+  const sx = event.clientX;
+  const sy = event.clientY;
+  let moved = false;
+  const move = (ev) => {
+    if (ev.pointerId !== pointerId) return;
+    if (Math.hypot(ev.clientX - sx, ev.clientY - sy) >= RUN_PAN_SLOP) moved = true;
+  };
+  const end = (ev) => {
+    if (ev.pointerId !== pointerId) return;
+    window.removeEventListener("pointermove", move, true);
+    window.removeEventListener("pointerup", end, true);
+    window.removeEventListener("pointercancel", end, true);
+    if (moved || slideRef?.current) return;
+    fire();
+  };
+  window.addEventListener("pointermove", move, true);
+  window.addEventListener("pointerup", end, true);
+  window.addEventListener("pointercancel", end, true);
+}
+
 function ButtonLockPop({ show, label }) {
   if (!show || !label) return null;
   return (
@@ -1130,6 +2360,27 @@ function ButtonLockPop({ show, label }) {
       {label}
     </span>
   );
+}
+
+function consoleLogParts(row) {
+  const date = new Date(row?.createdAt || "");
+  const time = Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleTimeString("th-TH", { hour12: false });
+  return {
+    time,
+    kind: String(row?.kind || "").trim(),
+    message: String(row?.message || ""),
+  };
+}
+
+function consoleKindClass(kind) {
+  const token = String(kind || "").trim().toLowerCase();
+  if (token === "error" || token === "err" || token === "fail") return "is-error";
+  if (token === "warn" || token === "warning") return "is-warn";
+  if (token === "iot") return "is-iot";
+  if (token === "info" || token === "ok") return "is-info";
+  return token ? "is-other" : "";
 }
 
 function WidgetBody({
@@ -1144,11 +2395,52 @@ function WidgetBody({
   windows,
   programs,
   conWindowRows = [],
+  consoleLines = {},
+  consoleExpanded = false,
+  onToggleConsole,
   buttonsLocked = false,
+  hiddenArming = false,
   lockTitle = "",
   lockPop = "",
+  slideRef = null,
+  mapPoints = [],
+  cropping = false,
+  cropPreview = null,
 }) {
   const { t } = usePrefs();
+  if (widget.kind === "map") {
+    const world = mapWorldBounds(mapPoints, amrs, running);
+    const cropped = viewBounds(world.full, {
+      minX: cropNumber(widget.cropMinX),
+      maxX: cropNumber(widget.cropMaxX),
+      minY: cropNumber(widget.cropMinY),
+      maxY: cropNumber(widget.cropMaxY),
+    });
+    const bounds = cropped || world.full;
+    const scene = projectMap(mapPoints, amrs, running, bounds, widget.w, widget.h, 16);
+    const dragging = cropPreview?.id === widget.id;
+    return (
+      <>
+        <MapScene
+          scene={scene}
+          width={widget.w}
+          height={widget.h}
+          showLabels={widget.showPointLabels !== false}
+          pointWord={t("mon.point")}
+          floatMarkers={false}
+        />
+        {dragging ? <CropRect box={cropPreview} active /> : null}
+        {widget.showMapName !== false && String(widget.text || "").trim() ? (
+          <span
+            className="mon-map-name"
+            style={mapTitleColorOf(widget.mapTitleColor) ? { color: mapTitleColorOf(widget.mapTitleColor) } : undefined}
+          >
+            {String(widget.text || "").trim()}
+          </span>
+        ) : null}
+      </>
+    );
+  }
   if (widget.kind === "lamp") {
     const on = Boolean(running) && lampIsOn(widget, ioStatus, windows, programs, amrs, conWindowRows);
     const positionBound = isPositionBind(widget);
@@ -1194,7 +2486,11 @@ function WidgetBody({
   }
   if (widget.kind === "amrmonitor") {
     const live = Boolean(running);
-    const data = widget.live || pickAmr(amrs, widget.amrId) || null;
+    const wanted = String(widget.amrId || "1").trim();
+    const listed = (Array.isArray(amrs) ? amrs : []).find((item) => String(item.id) === wanted) || null;
+    const saved = widget.live && String(widget.live.amrId || widget.live.id || "") === wanted ? widget.live : null;
+    const data = live ? listed || saved || null : pickAmr(amrs, widget.amrId);
+    const offline = live && !data;
     const fields = Array.isArray(widget.monitorFields) ? widget.monitorFields : [];
     const rows = fields.map((key) => {
       const meta = AMR_MONITOR_FIELD_OPTIONS.find((item) => item.key === key);
@@ -1209,13 +2505,18 @@ function WidgetBody({
       return { key, label: meta?.label || key, value: live && value != null && value !== "" ? String(value) : "—" };
     });
     const windowRows = Array.isArray(widget.windowRows) ? widget.windowRows : [];
+    const charging = live && !offline && Boolean(widget.charging);
     return (
-      <div className={"mon-amr-monitor" + (live ? " is-live" : "")}>
+      <div className={"mon-amr-monitor" + (live ? " is-live" : "") + (charging ? " is-charging" : "") + (offline ? " is-offline" : "")}>
         <div className="mon-amr-monitor-head">
           <span className="mon-amr-monitor-kicker">AMR monitor</span>
-          <div className="mon-amr-monitor-title">{widget.name || `AMR ${widget.amrId || "1"}`}</div>
+          <div className="mon-amr-monitor-title">{widget.text || widget.name || `AMR ${widget.amrId || "1"}`}</div>
         </div>
-        {rows.length ? (
+        {offline ? (
+          <div className="mon-amr-offline">
+            <strong>OFFLINE</strong>
+          </div>
+        ) : rows.length ? (
           <div className="mon-amr-monitor-grid">
             {rows.map((row) => (
               <div key={row.key} className={"mon-amr-monitor-row is-" + row.key}>
@@ -1225,7 +2526,7 @@ function WidgetBody({
             ))}
           </div>
         ) : null}
-        {widget.showWindowStatus ? (
+        {!offline && widget.showWindowStatus ? (
           <div className="mon-amr-monitor-windows">
             <div className="mon-amr-monitor-subtitle">Window status</div>
             {live && windowRows.length ? (
@@ -1242,11 +2543,21 @@ function WidgetBody({
             )}
           </div>
         ) : null}
+        {charging ? (
+          <div className="mon-amr-charge" aria-label={t("mon.charging")}>
+            <span className="mon-amr-charge-ring" aria-hidden="true" />
+            <span className="mon-amr-charge-ring is-late" aria-hidden="true" />
+            <img className="mon-amr-charge-icon" src={flashIcon} alt="" draggable={false} />
+            <strong>{t("mon.charging")}</strong>
+          </div>
+        ) : null}
       </div>
     );
   }
   if (widget.kind === "text") {
-    return <span className="mon-text">{widget.text || "Text"}</span>;
+    return (
+      <span className="mon-text">{widget.text || "Text"}</span>
+    );
   }
   if (widget.kind === "numeric") {
     const on = Boolean(running) && lampIsOn(widget, ioStatus, windows, programs, amrs, conWindowRows);
@@ -1269,7 +2580,7 @@ function WidgetBody({
       : bound
         ? t("mon.waitBound", { bound })
         : t("mon.waitRun");
-    const label = isProgramNumeric(widget) ? widget.programName || widget.text : widget.text;
+    const label = String(widget.text || "").trim() || (programBound ? widget.programName : "");
     return (
       <span className={"mon-numeric" + (on ? " is-on" : "")} title={title}>
         <span className="mon-numeric-value">{value}</span>
@@ -1282,12 +2593,13 @@ function WidgetBody({
       return <span className="mon-image-empty">{t("mon.imageEmpty")}</span>;
     }
     return (
-      <img
-        className={"mon-image" + (widget.mode === "cover" ? " is-cover" : "")}
-        src={widget.imageSrc}
-        alt=""
-        draggable={false}
-      />
+      <span className="mon-image-frame">
+        <FilteredImage
+          widget={widget}
+          scope="node"
+          className={"mon-image" + (widget.mode === "cover" ? " is-cover" : "")}
+        />
+      </span>
     );
   }
   if (isStartStopKind(widget.kind)) {
@@ -1312,8 +2624,7 @@ function WidgetBody({
         }
         onPointerDown={(event) => {
           if (!live || busy || buttonsLocked) return;
-          event.stopPropagation();
-          onCommand?.(widget);
+          pressAfterSlide(event, () => onCommand?.(widget), slideRef);
         }}
       >
         {iconSrc ? <img className="mon-button-icon" src={iconSrc} alt="" draggable={false} /> : label}
@@ -1339,8 +2650,7 @@ function WidgetBody({
         }
         onPointerDown={(event) => {
           if (!live || busy || buttonsLocked) return;
-          event.stopPropagation();
-          onCommand?.(widget);
+          pressAfterSlide(event, () => onCommand?.(widget), slideRef);
         }}
       >
         {iconSrc ? <img className="mon-button-icon" src={iconSrc} alt="" draggable={false} /> : commandLabel(widget, t)}
@@ -1353,25 +2663,44 @@ function WidgetBody({
     const hiddenMode = widget.mode === "hidden";
     const delayMode = widget.mode !== "latch" && !hiddenMode;
     const delaySec = Math.max(1, Math.round(Number(widget.delaySec) || 1));
-    const iconSrc = String(widget.imageSrc || "").trim();
+    const iconSrc = buttonFaceIcon(widget, live);
+    const onNow = live && Boolean(widget.on);
+    const fillOn = String(widget.fillOn || "").trim();
+    const onFillNone = isNoneColor(fillOn);
+    const onFillCustom = onNow && fillOn && !onFillNone;
     return (
       <button
         className={
           "mon-button" +
-          (live && widget.on ? " is-on" : "") +
+          (onNow ? " is-on" : "") +
+          (onNow && onFillNone ? " is-on-plain" : "") +
           (iconSrc ? " has-icon" : "") +
           (hiddenMode ? " is-hidden-mode" : "") +
+          (hiddenArming ? " is-arming" : "") +
           (buttonsLocked ? " is-lock-pop" : "")
         }
+        style={{
+          ...(hiddenArming ? { "--mon-arm-ms": `${HIDDEN_ARM_MS}ms` } : {}),
+          ...(onFillCustom
+            ? {
+                background: paintColor(fillOn, BUTTON_ON_FILL),
+                boxShadow: "none",
+                color: readableFrontColor("#041016", fillOn, "button"),
+              }
+            : {}),
+        }}
         type="button"
-        disabled={!live || buttonsLocked}
+        disabled={!live || buttonsLocked || hiddenArming}
         title={
           buttonsLocked
             ? lockTitle || t("mon.lockedTemp")
+            : hiddenArming
+              ? t("mon.hiddenArm", { name: widget.name || "Hidden" })
             : hiddenMode
             ? t("mon.hiddenTitle", {
                 name: widget.name || "Hidden",
-                n: Array.isArray(widget.hideIds) ? widget.hideIds.length : 0,
+                on: hideIdLists(widget).on.length,
+                off: hideIdLists(widget).off.length,
               })
             : widget.mode === "set"
               ? `${widget.name || "Set"} · ${widget.setValue || "0"}`
@@ -1380,23 +2709,68 @@ function WidgetBody({
               : widget.name || "Button"
         }
         onPointerDown={(event) => {
-          if (!live || buttonsLocked) return;
-          event.stopPropagation();
-          event.currentTarget.setPointerCapture(event.pointerId);
-          onSetOn?.(delayMode ? true : !widget.on);
-        }}
-        onPointerUp={(event) => {
-          if (!live) return;
-          event.stopPropagation();
+          if (!live || buttonsLocked || hiddenArming) return;
+          pressAfterSlide(event, () => onSetOn?.(delayMode ? true : !widget.on), slideRef);
         }}
       >
         {iconSrc ? (
           <img className="mon-button-icon" src={iconSrc} alt="" draggable={false} />
         ) : (
-          widget.text || widget.name || (hiddenMode ? "Hidden" : "Button")
+          buttonFaceName(widget, live)
         )}
-        <ButtonLockPop show={buttonsLocked} label={lockPop} />
+        <ButtonLockPop show={buttonsLocked || hiddenArming} label={hiddenArming ? t("mon.hiddenArmShort") : lockPop} />
       </button>
+    );
+  }
+  if (widget.kind === "windowlog") {
+    const live = Boolean(running);
+    const name = String(widget.windowName || "").trim();
+    const rows = Array.isArray(consoleLines[name]) ? consoleLines[name] : [];
+    const shown = consoleExpanded ? rows : rows.slice(0, 10);
+    return (
+      <div className={"mon-window-log" + (live ? " is-live" : "")}>
+        <div className="mon-window-log-head">
+          <span className="mon-window-log-live" aria-hidden="true" />
+          <strong className="mon-window-log-name">{name || t("mon.pickWindow")}</strong>
+          {live ? (
+            <label className={"mon-window-log-check" + (consoleExpanded ? " is-on" : "")} onPointerDown={(event) => event.stopPropagation()}>
+              <input
+                type="checkbox"
+                checked={Boolean(consoleExpanded)}
+                onChange={() => onToggleConsole?.(widget.id)}
+              />
+              <span className="mon-window-log-switch" aria-hidden="true" />
+              <span>{t("mon.consoleAll")}</span>
+            </label>
+          ) : (
+            <span className="mon-window-log-wait">{t("mon.waitRun")}</span>
+          )}
+        </div>
+        <div className={"mon-window-log-list" + (live && consoleExpanded ? " is-scroll" : "")}>
+          {!live ? (
+            <div className="mon-window-log-empty">{name ? t("mon.consoleHint") : t("mon.pickWindow")}</div>
+          ) : !name ? (
+            <div className="mon-window-log-empty">{t("mon.pickWindow")}</div>
+          ) : !shown.length ? (
+            <div className="mon-window-log-empty">{t("mon.consoleEmpty")}</div>
+          ) : (
+            shown.map((row, index) => {
+              const parts = consoleLogParts(row);
+              return (
+                <div
+                  key={row.id || `${index}-${row.createdAt}`}
+                  className={"mon-window-log-line " + consoleKindClass(parts.kind)}
+                  title={parts.message}
+                >
+                  {parts.time ? <span className="mon-window-log-time">{parts.time}</span> : null}
+                  {parts.kind ? <span className="mon-window-log-kind">{parts.kind}</span> : null}
+                  <span className="mon-window-log-msg">{parts.message}</span>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
     );
   }
   if (widget.kind === "datetime") {
@@ -1433,6 +2807,7 @@ function WidgetBody({
   if (widget.kind === "pen") {
     const d = drawPathD(widget.points);
     return (
+      <>
       <svg className="mon-draw-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
         {d ? (
           <path
@@ -1446,6 +2821,8 @@ function WidgetBody({
           />
         ) : null}
       </svg>
+      <DrawCaption text={widget.text} />
+      </>
     );
   }
   if (widget.kind === "arrow") {
@@ -1453,6 +2830,7 @@ function WidgetBody({
     const a = pts[0];
     const b = pts[pts.length - 1];
     return (
+      <>
       <svg className="mon-draw-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
         <defs>
           <marker id={`mon-arrow-${widget.id}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -1471,15 +2849,27 @@ function WidgetBody({
           vectorEffect="non-scaling-stroke"
         />
       </svg>
+      <DrawCaption text={widget.text} />
+      </>
     );
   }
   if (widget.kind === "note") {
     return <span className="mon-note">{widget.text || "Note"}</span>;
   }
   if (widget.kind === "rect" || widget.kind === "ellipse") {
-    return <span className="mon-shape" />;
+    return (
+      <>
+        <span className="mon-shape" />
+        <DrawCaption text={widget.text} />
+      </>
+    );
   }
-  return <span className="mon-line" />;
+  return (
+    <>
+      <span className="mon-line" />
+      <DrawCaption text={widget.text} />
+    </>
+  );
 }
 
 export function MonitorWorkspace({
@@ -1509,10 +2899,15 @@ export function MonitorWorkspace({
   const [selectedIds, setSelectedIds] = useState([]);
   const [settingsId, setSettingsId] = useState("");
   const [settingsDraft, setSettingsDraft] = useState(null);
+  const [hidePickSide, setHidePickSide] = useState("");
+  const [hidePreviewIds, setHidePreviewIds] = useState(null);
   const [settingsTab, setSettingsTab] = useState("tool");
+  const [imageAdjustOpen, setImageAdjustOpen] = useState(false);
+  const [fontEditOpen, setFontEditOpen] = useState(false);
   const [savedIcons, setSavedIcons] = useState([]);
   const [iconLibraryOpen, setIconLibraryOpen] = useState(false);
   const [wordlampLibraryIndex, setWordlampLibraryIndex] = useState(-1);
+  const [iconFaceSide, setIconFaceSide] = useState("");
   const [contextMenu, setContextMenu] = useState(null);
   const [imageBusy, setImageBusy] = useState(false);
   const [imageBusyLabel, setImageBusyLabel] = useState("");
@@ -1522,39 +2917,68 @@ export function MonitorWorkspace({
   const [windows, setWindows] = useState([]);
   const [conWindowRows, setConWindowRows] = useState([]);
   const [programs, setPrograms] = useState([]);
+  const [consoleWindows, setConsoleWindows] = useState([]);
+  const [consoleLines, setConsoleLines] = useState({});
+  const [consoleExpanded, setConsoleExpanded] = useState({});
+  const [consoleTick, setConsoleTick] = useState(0);
+  const consoleExpandedRef = useRef(consoleExpanded);
+  consoleExpandedRef.current = consoleExpanded;
   const [now, setNow] = useState(() => new Date());
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 24, y: 24 });
   const [panning, setPanning] = useState(false);
   const [drawTool, setDrawTool] = useState("");
   const [drawPreview, setDrawPreview] = useState(null);
+  const [cropping, setCropping] = useState(false);
+  const [cropPreview, setCropPreview] = useState(null);
+  const [cropTargetId, setCropTargetId] = useState("");
   const [toolsOpen, setToolsOpen] = useState(false);
   const [drawingOpen, setDrawingOpen] = useState(false);
   const viewportRef = useRef(null);
+  const boardRef = useRef(null);
   const drawRef = useRef(null);
+  const cropRef = useRef(null);
+  const cropTargetRef = useRef("");
   const panRef = useRef({ active: false, startX: 0, startY: 0, originX: 0, originY: 0 });
   const dragRef = useRef(null);
+  const marqueeRef = useRef(null);
+  const hideMarqueeRef = useRef(null);
+  const settingsDraftRef = useRef(settingsDraft);
+  const hidePickSideRef = useRef(hidePickSide);
+  const [marquee, setMarquee] = useState(null);
   const resizeRef = useRef(null);
   const boardResizeRef = useRef(null);
   const rotateRef = useRef(null);
   const lastClickRef = useRef({ id: "", at: 0, moved: false });
   const clipboardRef = useRef([]);
   const delayTimersRef = useRef(new Map());
+  const hiddenArmTimersRef = useRef(new Map());
+  const [hiddenArm, setHiddenArm] = useState({});
   const [revealUntil, setRevealUntil] = useState(() => new Map());
   const prevHiddenRef = useRef(new Set());
   const onStatusRef = useRef(onStatus);
   const onCountRef = useRef(onCount);
   const numericPrevRef = useRef(new Map());
   const viewRef = useRef({ zoom: 1, pan: { x: 24, y: 24 } });
+  const runPointersRef = useRef(new Map());
+  const pinchRef = useRef(null);
+  const slideRef = useRef(false);
+  const blockClickRef = useRef(false);
+  const blockClickTimerRef = useRef(0);
+  const runGestureApiRef = useRef({});
   const widgetsRef = useRef(widgets);
   const selectedIdsRef = useRef(selectedIds);
   viewRef.current = { zoom, pan };
   widgetsRef.current = widgets;
   selectedIdsRef.current = selectedIds;
+  settingsDraftRef.current = settingsDraft;
+  hidePickSideRef.current = hidePickSide;
   onStatusRef.current = onStatus;
   onCountRef.current = onCount;
   useEffect(() => {
     setSettingsTab("tool");
+    setImageAdjustOpen(false);
+    setFontEditOpen(false);
     setIconLibraryOpen(false);
     setWordlampLibraryIndex(-1);
   }, [settingsId]);
@@ -1580,6 +3004,7 @@ export function MonitorWorkspace({
 
   const selectedId = selectedIds[0] || "";
   const showPointLabels = board.showPointLabels !== false;
+  const showFrame = board.showFrame !== false;
   const hiddenIds = hiddenByButtons(widgets, running);
   const hiddenKey = [...hiddenIds].sort().join("\0");
 
@@ -1659,6 +3084,9 @@ export function MonitorWorkspace({
     (canEdit && widgets.some((item) => item.id === settingsId && item.kind === "lamp" && item.mode === "window"));
   const livePrograms =
     running && widgets.some((item) => isProgramNumeric(item) && String(item.programName || "").trim());
+  const liveConsole =
+    running && widgets.some((item) => item.kind === "windowlog" && String(item.windowName || "").trim());
+  const editingConsole = canEdit && settingsDraft?.kind === "windowlog";
 
   useEffect(() => {
     if (!canEdit || !settingsId) return undefined;
@@ -1790,6 +3218,47 @@ export function MonitorWorkspace({
   }, [livePrograms]);
 
   useEffect(() => {
+    if (!editingConsole) return undefined;
+    let alive = true;
+    listMonitorConsoleLogs()
+      .then((data) => {
+        if (!alive) return;
+        setConsoleWindows(Array.isArray(data?.windows) ? data.windows : []);
+      })
+      .catch(() => {
+        if (alive) setConsoleWindows([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [editingConsole]);
+
+  useEffect(() => {
+    if (!liveConsole) return undefined;
+    let alive = true;
+    const stop = startPoll(async () => {
+      const list = widgetsRef.current.filter(
+        (item) => item.kind === "windowlog" && String(item.windowName || "").trim()
+      );
+      const names = [...new Set(list.map((item) => String(item.windowName).trim()))];
+      const expanded = consoleExpandedRef.current;
+      const full = names.filter((name) => list.some((item) => String(item.windowName).trim() === name && expanded[item.id]));
+      try {
+        const data = await listMonitorConsoleLogs({ windows: names, full });
+        if (!alive) return;
+        if (Array.isArray(data?.windows)) setConsoleWindows(data.windows);
+        setConsoleLines(data?.logs && typeof data.logs === "object" ? data.logs : {});
+      } catch {
+        if (alive) setConsoleLines({});
+      }
+    }, 1000);
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, [liveConsole, consoleTick]);
+
+  useEffect(() => {
     if (!running) {
       numericPrevRef.current.clear();
       return undefined;
@@ -1833,6 +3302,11 @@ export function MonitorWorkspace({
       setDrawTool("");
       setDrawPreview(null);
       drawRef.current = null;
+      setCropping(false);
+      setCropPreview(null);
+      cropRef.current = null;
+      setCropTargetId("");
+      cropTargetRef.current = "";
     }
   }, [canEdit]);
 
@@ -1853,6 +3327,9 @@ export function MonitorWorkspace({
     if (running) return undefined;
     for (const timer of delayTimersRef.current.values()) clearTimeout(timer);
     delayTimersRef.current.clear();
+    for (const timer of hiddenArmTimersRef.current.values()) clearTimeout(timer);
+    hiddenArmTimersRef.current.clear();
+    setHiddenArm((prev) => (Object.keys(prev).length ? {} : prev));
     return undefined;
   }, [running]);
 
@@ -1860,6 +3337,8 @@ export function MonitorWorkspace({
     return () => {
       for (const timer of delayTimersRef.current.values()) clearTimeout(timer);
       delayTimersRef.current.clear();
+      for (const timer of hiddenArmTimersRef.current.values()) clearTimeout(timer);
+      hiddenArmTimersRef.current.clear();
     };
   }, []);
 
@@ -1876,7 +3355,7 @@ export function MonitorWorkspace({
   function cutSelected() {
     if (!copySelected()) return false;
     const ids = new Set(selectedIdsRef.current);
-    onChange(widgetsRef.current.filter((item) => !ids.has(item.id)));
+    onChange(normalizeWidgetGroups(widgetsRef.current.filter((item) => !ids.has(item.id))));
     setSelectedIds([]);
     setSettingsId("");
     setContextMenu(null);
@@ -1887,10 +3366,18 @@ export function MonitorWorkspace({
     const clip = clipboardRef.current;
     if (!clip.length) return false;
     const growing = [...widgetsRef.current];
+    const groupMap = new Map();
     const pasted = clip.map((item) => {
+      const oldGroup = String(item.groupId || "").trim();
+      let groupId = "";
+      if (oldGroup) {
+        if (!groupMap.has(oldGroup)) groupMap.set(oldGroup, newId());
+        groupId = groupMap.get(oldGroup);
+      }
       const copy = {
         ...item,
         id: newId(),
+        groupId,
         x: Math.round(Number(item.x) || 0) + PASTE_OFFSET,
         y: Math.round(Number(item.y) || 0) + PASTE_OFFSET,
         on: false,
@@ -1906,7 +3393,7 @@ export function MonitorWorkspace({
       return copy;
     });
     clipboardRef.current = pasted.map((item) => ({ ...item }));
-    onChange(growing);
+    onChange(normalizeWidgetGroups(growing));
     setSelectedIds(pasted.map((item) => item.id));
     setContextMenu(null);
     return true;
@@ -1970,9 +3457,12 @@ export function MonitorWorkspace({
         const step = event.shiftKey ? 10 : 1;
         const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
         const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
+        const only = ids.length === 1 ? list.find((item) => item.id === ids[0]) : null;
+        const moveIds = only ? savedGroupIds(list, only) : [];
+        const moving = moveIds.length > 1 ? moveIds : ids;
         onChange(
           list.map((item) =>
-            ids.includes(item.id)
+            moving.includes(item.id)
               ? { ...item, x: Math.round(item.x + dx), y: Math.round(item.y + dy) }
               : item
           )
@@ -1983,7 +3473,7 @@ export function MonitorWorkspace({
       const idList = settingsId ? [settingsId] : ids;
       if (!idList.length) return;
       event.preventDefault();
-      onChange(list.filter((item) => !idList.includes(item.id)));
+      onChange(normalizeWidgetGroups(list.filter((item) => !idList.includes(item.id))));
       setSelectedIds([]);
       setSettingsId("");
     }
@@ -2067,7 +3557,9 @@ export function MonitorWorkspace({
     const my = clientY - rect.top;
     const worldX = (mx - currentPan.x) / currentZoom;
     const worldY = (my - currentPan.y) / currentZoom;
-    setPan({ x: mx - worldX * nextZoom, y: my - worldY * nextZoom });
+    const nextPan = { x: mx - worldX * nextZoom, y: my - worldY * nextZoom };
+    viewRef.current = { zoom: nextZoom, pan: nextPan };
+    setPan(nextPan);
     setZoom(nextZoom);
   }, []);
 
@@ -2075,6 +3567,7 @@ export function MonitorWorkspace({
     const viewport = viewportRef.current;
     if (!viewport) return undefined;
     function onWheel(event) {
+      if (event.target?.closest?.(".mon-window-log-list.is-scroll")) return;
       if (screenLocked) {
         event.preventDefault();
         return;
@@ -2088,6 +3581,81 @@ export function MonitorWorkspace({
     viewport.addEventListener("wheel", onWheel, { passive: false });
     return () => viewport.removeEventListener("wheel", onWheel);
   }, [zoomAtPoint, screenLocked]);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return undefined;
+    const down = (event) => runGestureApiRef.current.onDown?.(event);
+    const move = (event) => runGestureApiRef.current.onMove?.(event);
+    const up = (event) => runGestureApiRef.current.onUp?.(event);
+    const click = (event) => runGestureApiRef.current.onClick?.(event);
+    viewport.addEventListener("pointerdown", down, true);
+    viewport.addEventListener("pointermove", move, { capture: true, passive: false });
+    viewport.addEventListener("pointerup", up, true);
+    viewport.addEventListener("pointercancel", up, true);
+    viewport.addEventListener("click", click, true);
+    return () => {
+      viewport.removeEventListener("pointerdown", down, true);
+      viewport.removeEventListener("pointermove", move, true);
+      viewport.removeEventListener("pointerup", up, true);
+      viewport.removeEventListener("pointercancel", up, true);
+      viewport.removeEventListener("click", click, true);
+    };
+  }, []);
+
+  function clientToElement(clientX, clientY, el) {
+    const rect = el.getBoundingClientRect();
+    const width = el.offsetWidth || rect.width || 1;
+    const height = el.offsetHeight || rect.height || 1;
+    return {
+      x: ((clientX - rect.left) / (rect.width || 1)) * width,
+      y: ((clientY - rect.top) / (rect.height || 1)) * height,
+    };
+  }
+
+  function widgetViewBounds(widget) {
+    const full = mapWorldBounds(mapPoints, amrs, running).full;
+    return (
+      viewBounds(full, {
+        minX: cropNumber(widget?.cropMinX),
+        maxX: cropNumber(widget?.cropMaxX),
+        minY: cropNumber(widget?.cropMinY),
+        maxY: cropNumber(widget?.cropMaxY),
+      }) || full
+    );
+  }
+
+  function beginCrop(event, widget) {
+    const el = widget ? event.currentTarget : boardRef.current;
+    if (!el || !liveBounds) return;
+    const point = clientToElement(event.clientX, event.clientY, el);
+    const targetId = widget?.id || cropTargetRef.current || "";
+    cropRef.current = {
+      targetId,
+      el,
+      x0: point.x,
+      y0: point.y,
+      width: widget ? widget.w : mapW,
+      height: widget ? widget.h : mapH,
+      pad: widget ? 16 : MAP_PAD,
+      bounds: widget ? widgetViewBounds(widget) : liveBounds,
+    };
+    setCropPreview({ id: widget ? widget.id : "", x: point.x, y: point.y, w: 0, h: 0 });
+    if (widget) setSelectedIds([widget.id]);
+    viewportRef.current?.setPointerCapture?.(event.pointerId);
+  }
+
+  function clientToBoard(clientX, clientY) {
+    const board = boardRef.current;
+    const { zoom: currentZoom } = viewRef.current;
+    if (!board) return clientToWorld(clientX, clientY);
+    const rect = board.getBoundingClientRect();
+    const scale = currentZoom || 1;
+    return {
+      x: (clientX - rect.left) / scale,
+      y: (clientY - rect.top) / scale,
+    };
+  }
 
   function clientToWorld(clientX, clientY) {
     const viewport = viewportRef.current;
@@ -2172,7 +3740,154 @@ export function MonitorWorkspace({
     ]);
   }
 
+  function beginPanAt(event, startX, startY) {
+    const { pan: currentPan } = viewRef.current;
+    panRef.current = {
+      active: true,
+      startX,
+      startY,
+      originX: currentPan.x,
+      originY: currentPan.y,
+    };
+    setPanning(true);
+    viewportRef.current?.setPointerCapture?.(event.pointerId);
+  }
+
+  function beginPan(event) {
+    beginPanAt(event, event.clientX, event.clientY);
+  }
+
+  function runTouchPoints() {
+    return [...runPointersRef.current.values()].filter(
+      (item) => item.pointerType === "touch" || item.pointerType === "pen"
+    );
+  }
+
+  function pinchMetrics() {
+    const pts = runTouchPoints();
+    if (pts.length < 2) return null;
+    const [a, b] = pts;
+    return {
+      dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+      cx: (a.x + b.x) / 2,
+      cy: (a.y + b.y) / 2,
+    };
+  }
+
+  function logListCanScroll(target) {
+    const list = target?.closest?.(".mon-window-log-list.is-scroll");
+    if (!list) return false;
+    return list.scrollHeight > list.clientHeight + 1;
+  }
+
+  function onRunPointerDown(event) {
+    if (!running || screenLocked) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (event.target?.closest?.(".canvas-controls")) return;
+    const info = {
+      x: event.clientX,
+      y: event.clientY,
+      sx: event.clientX,
+      sy: event.clientY,
+      pointerType: event.pointerType || "mouse",
+      scroll: logListCanScroll(event.target),
+      list: event.target?.closest?.(".mon-window-log-list.is-scroll") || null,
+      control: Boolean(event.target?.closest?.("button, input, select, textarea, label")),
+    };
+    runPointersRef.current.set(event.pointerId, info);
+    if (runTouchPoints().length >= 2) {
+      event.preventDefault();
+      slideRef.current = true;
+      blockClickRef.current = true;
+      panRef.current.active = false;
+      setPanning(false);
+      const metrics = pinchMetrics();
+      pinchRef.current = metrics ? { dist: metrics.dist, zoom: viewRef.current.zoom } : null;
+      return;
+    }
+    if (info.scroll || info.control) return;
+    if (event.target?.closest?.("[data-widget-id]")) {
+      event.preventDefault();
+      beginPanAt(event, event.clientX, event.clientY);
+    }
+  }
+
+  function onRunPointerMove(event) {
+    const info = runPointersRef.current.get(event.pointerId);
+    if (!info || !running || screenLocked) return;
+    const dx = event.clientX - info.x;
+    const dy = event.clientY - info.y;
+    info.x = event.clientX;
+    info.y = event.clientY;
+    if (info.scroll && info.list && runTouchPoints().length < 2) {
+      event.preventDefault();
+      info.list.scrollLeft -= dx;
+      info.list.scrollTop -= dy;
+      return;
+    }
+    if (runTouchPoints().length >= 2 && pinchRef.current) {
+      event.preventDefault();
+      const metrics = pinchMetrics();
+      if (!metrics || !pinchRef.current.dist) return;
+      const next = clampZoom(pinchRef.current.zoom * (metrics.dist / pinchRef.current.dist));
+      zoomAtPoint(next, metrics.cx, metrics.cy);
+      pinchRef.current = { dist: metrics.dist, zoom: next };
+      return;
+    }
+    if (panRef.current.active || info.scroll) {
+      if (panRef.current.active && info.pointerType !== "mouse") event.preventDefault();
+      return;
+    }
+    if (!info.control) return;
+    if (Math.hypot(event.clientX - info.sx, event.clientY - info.sy) < RUN_PAN_SLOP) return;
+    slideRef.current = true;
+    blockClickRef.current = true;
+    beginPanAt(event, info.sx, info.sy);
+  }
+
+  function onRunPointerUp(event) {
+    runPointersRef.current.delete(event.pointerId);
+    if (runTouchPoints().length < 2) pinchRef.current = null;
+    if (!runPointersRef.current.size) {
+      slideRef.current = false;
+      if (blockClickRef.current) {
+        window.clearTimeout(blockClickTimerRef.current);
+        blockClickTimerRef.current = window.setTimeout(() => {
+          blockClickRef.current = false;
+        }, 500);
+      }
+      return;
+    }
+    const left = runPointersRef.current.values().next().value;
+    if (left) {
+      left.sx = left.x;
+      left.sy = left.y;
+    }
+  }
+
+  function onRunClick(event) {
+    if (!blockClickRef.current) return;
+    blockClickRef.current = false;
+    window.clearTimeout(blockClickTimerRef.current);
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  runGestureApiRef.current = {
+    onDown: onRunPointerDown,
+    onMove: onRunPointerMove,
+    onUp: onRunPointerUp,
+    onClick: onRunClick,
+  };
+
   function onPointerDown(event) {
+    const middle = event.button === 1;
+    if (middle) {
+      event.preventDefault();
+      if (screenLocked) return;
+      beginPan(event);
+      return;
+    }
     if (
       event.target.closest("[data-widget-id]") ||
       event.target.closest("button, input, select") ||
@@ -2180,11 +3895,14 @@ export function MonitorWorkspace({
     ) {
       return;
     }
-    const middle = event.button === 1;
     const left = event.button === 0;
-    if (!middle && !left) return;
+    if (!left) return;
     event.preventDefault();
     if (screenLocked) return;
+    if (canEdit && left && cropping) {
+      beginCrop(event, null);
+      return;
+    }
     if (canEdit && left && drawTool) {
       const point = clientToWorld(event.clientX, event.clientY);
       drawRef.current = { kind: drawTool, x0: point.x, y0: point.y, points: [point] };
@@ -2194,21 +3912,57 @@ export function MonitorWorkspace({
       event.currentTarget.setPointerCapture(event.pointerId);
       return;
     }
+    if (canEdit && left && hidePickSideRef.current) {
+      const point = clientToBoard(event.clientX, event.clientY);
+      const side = hidePickSideRef.current;
+      const draft = settingsDraftRef.current;
+      const lists = hideIdLists(draft);
+      const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+      hideMarqueeRef.current = {
+        x0: point.x,
+        y0: point.y,
+        side,
+        additive,
+        baseIds: additive ? [...(side === "off" ? lists.off : lists.on)] : [],
+        moved: false,
+        hits: [],
+      };
+      setMarquee({ x: point.x, y: point.y, w: 0, h: 0 });
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
+    if (canEdit && left && !event.altKey) {
+      const point = clientToBoard(event.clientX, event.clientY);
+      const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+      marqueeRef.current = {
+        x0: point.x,
+        y0: point.y,
+        additive,
+        baseIds: additive ? [...selectedIdsRef.current] : [],
+        moved: false,
+      };
+      setMarquee({ x: point.x, y: point.y, w: 0, h: 0 });
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
     setSelectedIds([]);
     setSettingsId("");
-    panRef.current = {
-      active: true,
-      startX: event.clientX,
-      startY: event.clientY,
-      originX: pan.x,
-      originY: pan.y,
-    };
-    setPanning(true);
-    event.currentTarget.setPointerCapture(event.pointerId);
+    beginPan(event);
   }
 
   function onPointerMove(event) {
     if (screenLocked) return;
+    if (cropRef.current) {
+      const point = clientToElement(event.clientX, event.clientY, cropRef.current.el);
+      setCropPreview({
+        id: cropRef.current.id,
+        x: Math.min(cropRef.current.x0, point.x),
+        y: Math.min(cropRef.current.y0, point.y),
+        w: Math.abs(point.x - cropRef.current.x0),
+        h: Math.abs(point.y - cropRef.current.y0),
+      });
+      return;
+    }
     if (drawRef.current && canEdit) {
       const point = clientToWorld(event.clientX, event.clientY);
       const draft = drawRef.current;
@@ -2236,9 +3990,7 @@ export function MonitorWorkspace({
       let h = oh;
       if (handle.includes("e")) w = ow + dx;
       if (handle.includes("s")) h = oh + dy;
-      onBoardChange?.(
-        clampBoard({ w, h, custom: true, showPointLabels: board.showPointLabels !== false })
-      );
+      onBoardChange?.(clampBoard({ ...board, w, h, custom: true }));
       return;
     }
     if (resizeRef.current && canEdit) {
@@ -2274,6 +4026,38 @@ export function MonitorWorkspace({
       );
       return;
     }
+    if (hideMarqueeRef.current && canEdit) {
+      const draft = hideMarqueeRef.current;
+      const point = clientToBoard(event.clientX, event.clientY);
+      if (!draft.moved && Math.hypot(point.x - draft.x0, point.y - draft.y0) < 4) return;
+      draft.moved = true;
+      const box = marqueeBox(draft.x0, draft.y0, point.x, point.y);
+      setMarquee(box);
+      const skip = String(settingsDraftRef.current?.id || "");
+      const hits = widgetsRef.current
+        .filter((item) => item.id !== skip && boxesIntersect(widgetBox(item), box))
+        .map((item) => item.id);
+      draft.hits = hits;
+      const next = draft.additive ? [...new Set([...draft.baseIds, ...hits])] : hits;
+      setHidePreviewIds(next);
+      return;
+    }
+    if (marqueeRef.current && canEdit) {
+      const draft = marqueeRef.current;
+      const point = clientToBoard(event.clientX, event.clientY);
+      if (!draft.moved && Math.hypot(point.x - draft.x0, point.y - draft.y0) < 4) return;
+      draft.moved = true;
+      const box = marqueeBox(draft.x0, draft.y0, point.x, point.y);
+      setMarquee(box);
+      const hidden = hiddenByButtons(widgetsRef.current, running);
+      const hits = widgetsRef.current
+        .filter((item) => !hidden.has(item.id) && boxesIntersect(widgetBox(item), box))
+        .map((item) => item.id);
+      const next = draft.additive ? [...new Set([...draft.baseIds, ...hits])] : hits;
+      setSelectedIds(next);
+      setSettingsId("");
+      return;
+    }
     if (dragRef.current && canEdit) {
       const { ids, origins, sx, sy } = dragRef.current;
       const dist = Math.hypot(event.clientX - sx, event.clientY - sy);
@@ -2302,8 +4086,58 @@ export function MonitorWorkspace({
   }
 
   function onPointerUp(event) {
+    if (cropRef.current) {
+      const draft = cropRef.current;
+      const point = clientToElement(event.clientX, event.clientY, draft.el);
+      cropRef.current = null;
+      setCropPreview(null);
+      const crop = cropFromPixels(
+        draft.x0,
+        draft.y0,
+        point.x,
+        point.y,
+        draft.bounds,
+        draft.width,
+        draft.height,
+        draft.pad
+      );
+      if (crop) {
+        const targetId = draft.targetId || "";
+        if (targetId) {
+          onChange(widgetsRef.current.map((item) => (item.id === targetId ? { ...item, ...crop } : item)));
+          setSettingsDraft((prev) => (prev && prev.id === targetId ? { ...prev, ...crop } : prev));
+        } else {
+          onBoardChange?.(clampBoard({ ...board, w: mapW, h: mapH, ...crop }));
+        }
+        cropTargetRef.current = "";
+        setCropTargetId("");
+        setCropping(false);
+      }
+    }
     if (drawRef.current) {
       finishDrawing(clientToWorld(event.clientX, event.clientY));
+    }
+    if (hideMarqueeRef.current) {
+      const draft = hideMarqueeRef.current;
+      if (draft.moved) {
+        const next = draft.additive ? [...new Set([...draft.baseIds, ...draft.hits])] : draft.hits;
+        setSettingsDraft((prev) => (prev ? { ...prev, ...hideListsPatch(prev, draft.side, next) } : prev));
+      }
+      hideMarqueeRef.current = null;
+      setHidePreviewIds(null);
+      setMarquee(null);
+    }
+    if (marqueeRef.current) {
+      const draft = marqueeRef.current;
+      if (!draft.moved && !draft.additive) {
+        setSelectedIds([]);
+        setSettingsId("");
+      } else if (draft.moved && draft.additive) {
+        const joined = absorbIntoSavedGroup(draft.baseIds, selectedIdsRef.current);
+        if (joined) setSelectedIds(joined);
+      }
+      marqueeRef.current = null;
+      setMarquee(null);
     }
     resizeRef.current = null;
     boardResizeRef.current = null;
@@ -2318,9 +4152,29 @@ export function MonitorWorkspace({
     }
   }
 
+  function pickHiddenNode(widget, additive) {
+    const side = hidePickSideRef.current;
+    const draft = settingsDraftRef.current;
+    if (!side || !draft || widget.id === draft.id) return;
+    const lists = hideIdLists(draft);
+    const current = side === "off" ? lists.off : lists.on;
+    const next = additive
+      ? current.includes(widget.id)
+        ? current.filter((id) => id !== widget.id)
+        : [...current, widget.id]
+      : [widget.id];
+    setSettingsDraft((prev) => (prev ? { ...prev, ...hideListsPatch(prev, side, next) } : prev));
+  }
+
   function startWidgetDrag(event, widget) {
     if (!canEdit) return;
     if (event.button !== 0) return;
+    if (hidePickSideRef.current) {
+      event.stopPropagation();
+      event.preventDefault();
+      pickHiddenNode(widget, event.shiftKey || event.ctrlKey || event.metaKey);
+      return;
+    }
     if (event.target.closest("[data-resize-handle], [data-rotate-handle]")) return;
     event.stopPropagation();
     const now = Date.now();
@@ -2342,7 +4196,8 @@ export function MonitorWorkspace({
     } else if (selectedIds.includes(widget.id) && selectedIds.length > 1) {
       nextIds = selectedIds;
     } else {
-      nextIds = [widget.id];
+      const mates = savedGroupIds(widgets, widget);
+      nextIds = mates.length > 1 ? mates : [widget.id];
     }
     setSelectedIds(nextIds);
     lastClickRef.current = { id: widget.id, at: now, moved: false };
@@ -2360,8 +4215,72 @@ export function MonitorWorkspace({
     viewportRef.current?.setPointerCapture?.(event.pointerId);
   }
 
+  function absorbIntoSavedGroup(baseIds, nextIds) {
+    if (!baseIds.length) return null;
+    const list = widgetsRef.current;
+    const base = list.filter((item) => baseIds.includes(item.id));
+    const gids = [
+      ...new Set(base.map((item) => String(item.groupId || "").trim()).filter(Boolean)),
+    ];
+    if (gids.length !== 1) return null;
+    const gid = gids[0];
+    if (list.filter((item) => String(item.groupId || "").trim() === gid).length < 2) return null;
+    const idSet = new Set(nextIds);
+    onChange(list.map((item) => (idSet.has(item.id) ? { ...item, groupId: gid } : item)));
+    return [...idSet];
+  }
+
+  function groupSelected() {
+    const ids = selectedIdsRef.current;
+    if (ids.length < 2) return;
+    const gid = newId();
+    const idSet = new Set(ids);
+    onChange(
+      normalizeWidgetGroups(
+        widgetsRef.current.map((item) => (idSet.has(item.id) ? { ...item, groupId: gid } : item))
+      )
+    );
+    setContextMenu(null);
+  }
+
+  function ungroupSelected() {
+    const ids = new Set(selectedIdsRef.current);
+    const gids = new Set(
+      widgetsRef.current
+        .filter((item) => ids.has(item.id) && String(item.groupId || "").trim())
+        .map((item) => String(item.groupId).trim())
+    );
+    if (!gids.size) return;
+    onChange(
+      widgetsRef.current.map((item) => (gids.has(String(item.groupId || "").trim()) ? { ...item, groupId: "" } : item))
+    );
+    setContextMenu(null);
+  }
+
+  function startGroupDrag(event, groupIds) {
+    if (!canEdit || event.button !== 0 || hidePickSideRef.current) return;
+    const ids = (groupIds || selectedIdsRef.current).filter(Boolean);
+    if (ids.length < 2) return;
+    event.stopPropagation();
+    event.preventDefault();
+    setSelectedIds(ids);
+    const origins = {};
+    for (const item of widgetsRef.current) {
+      if (ids.includes(item.id)) origins[item.id] = { x: item.x, y: item.y };
+    }
+    dragRef.current = {
+      ids: [...ids],
+      origins,
+      sx: event.clientX,
+      sy: event.clientY,
+      moved: true,
+    };
+    lastClickRef.current = { id: "", at: 0, moved: true };
+    viewportRef.current?.setPointerCapture?.(event.pointerId);
+  }
+
   function startResize(event, widget, handle) {
-    if (!canEdit) return;
+    if (!canEdit || hidePickSideRef.current) return;
     event.stopPropagation();
     event.preventDefault();
     setSelectedIds([widget.id]);
@@ -2393,20 +4312,42 @@ export function MonitorWorkspace({
     viewportRef.current?.setPointerCapture?.(event.pointerId);
   }
 
+  function addMapPanel() {
+    if (!canEdit) return;
+    const maps = widgets.filter((item) => item.kind === "map");
+    const size = SIZES.map;
+    const col = maps.length % 2;
+    const row = Math.floor(maps.length / 2);
+    const x = 16 + col * (size.w + 12);
+    const y = 16 + row * (size.h + 12);
+    const widget = {
+      ...createWidget("map", x + size.w / 2, y + size.h / 2, widgets),
+      x,
+      y,
+      name: t("mon.mapName", { n: maps.length + 1 }),
+      text: t("mon.mapName", { n: maps.length + 1 }),
+    };
+    onChange([...widgets, widget]);
+    setSelectedIds([widget.id]);
+    setSettingsId("");
+    setDrawTool("");
+    setDrawPreview(null);
+    drawRef.current = null;
+    setCropPreview(null);
+    cropRef.current = null;
+    cropTargetRef.current = widget.id;
+    setCropTargetId(widget.id);
+    setCropping(true);
+  }
+
   function setBoardSize(next) {
     if (!canEdit) return;
-    onBoardChange?.(
-      clampBoard({
-        ...next,
-        custom: true,
-        showPointLabels: board.showPointLabels !== false,
-      })
-    );
+    onBoardChange?.(clampBoard({ ...board, ...next, custom: true }));
   }
 
   function fitBoardToMap() {
     if (!canEdit) return;
-    onBoardChange?.(boardSizeForBounds(liveBounds, board));
+    onBoardChange?.(boardSizeForBounds(shownBounds || liveBounds, board));
   }
 
   function selectedList() {
@@ -2453,7 +4394,7 @@ export function MonitorWorkspace({
   }
 
   function startRotate(event, widget) {
-    if (!canEdit) return;
+    if (!canEdit || hidePickSideRef.current) return;
     event.stopPropagation();
     event.preventDefault();
     setSelectedIds([widget.id]);
@@ -2481,54 +4422,29 @@ export function MonitorWorkspace({
     zoomAtPoint(clampZoom(zoom + step), rect.left + rect.width / 2, rect.top + rect.height / 2);
   }
 
-  const alignedAmrs = amrs.map((amr) => alignToBoard(amr, mapPoints)).filter(Boolean);
-  const routeWorld = running
-    ? alignedAmrs.flatMap((amr) =>
-        collectRoutePoints(amr.unFinishRoute)
-          .map((point) => alignToBoard(point, mapPoints))
-          .filter(Boolean)
-      )
-    : [];
-  const liveBounds = expandBounds(null, [...mapPoints, ...(running ? alignedAmrs : []), ...routeWorld]);
-  const autoBoard = boardSizeForBounds(liveBounds, board);
+  const world = mapWorldBounds(mapPoints, amrs, running);
+  const liveBounds = world.full;
+  const shownBounds = viewBounds(liveBounds, {
+    minX: cropNumber(board.cropMinX),
+    maxX: cropNumber(board.cropMaxX),
+    minY: cropNumber(board.cropMinY),
+    maxY: cropNumber(board.cropMaxY),
+  });
+  const autoBoard = boardSizeForBounds(shownBounds || liveBounds, board);
   const mapW = board.custom ? board.w : autoBoard.w;
   const mapH = board.custom ? board.h : autoBoard.h;
-
-  const boardPoints = mapPoints.map((point, index) => {
-    const screen = toScreenFromBounds(liveBounds, point.x, point.y, mapW, mapH);
-    return { ...point, sx: screen.x, sy: screen.y, key: point.code || `${point.x},${point.y},${index}` };
-  });
-  const boardAmrs = alignedAmrs.map((amr) => {
-    const screen = toScreenFromBounds(liveBounds, amr.x, amr.y, mapW, mapH);
-    return { ...amr, sx: screen.x, sy: screen.y };
-  });
-  const boardRoutes = running
-    ? boardAmrs
-        .map((amr) => {
-          const points = collectRoutePoints(amr.unFinishRoute)
-            .map((point) => alignToBoard(point, mapPoints))
-            .filter(Boolean);
-          if (Number.isFinite(amr.x) && Number.isFinite(amr.y)) {
-            const first = points[0];
-            if (!first || Math.abs(first.x - amr.x) > 0.05 || Math.abs(first.y - amr.y) > 0.05) {
-              points.unshift({ x: amr.x, y: amr.y });
-            }
-          }
-          if (points.length < 2) return null;
-          const d = points
-            .map((point) => toScreenFromBounds(liveBounds, point.x, point.y, mapW, mapH))
-            .map((point, index) => `${index ? "L" : "M"} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`)
-            .join(" ");
-          return d ? { id: amr.id, d } : null;
-        })
-        .filter(Boolean)
-    : [];
+  const frameBounds = cropping ? liveBounds : shownBounds || liveBounds;
+  const boardScene = projectMap(mapPoints, amrs, running, frameBounds, mapW, mapH);
+  const boardCropOutline =
+    cropping && !cropTargetId && !(cropPreview && !cropPreview.id)
+      ? cropScreenBox(board, liveBounds, mapW, mapH, MAP_PAD)
+      : null;
 
   const settings = settingsDraft && settingsDraft.id === settingsId ? settingsDraft : null;
   const settingsTool = findMonitorTool(settings?.kind);
   const settingsLabel = settingsTool?.labelKey ? t(settingsTool.labelKey) : settingsTool?.label || "Setting";
   const hiddenButtons = (widgets || []).filter((item) => item.kind === "button" && item.mode === "hidden");
-  const lampLockedIds = idsLockedByWindowLamps(
+  const lampLock = idsLockedByWindowLamps(
     widgets,
     running,
     ioStatus,
@@ -2536,6 +4452,16 @@ export function MonitorWorkspace({
     programs,
     amrs,
     conWindowRows
+  );
+  const lampLockedIds = lampLock.locked;
+  const lampOfflineIds = lampLock.offline;
+  const hideMarked = new Set(
+    hidePreviewIds ||
+      (hidePickSide && settings
+        ? hidePickSide === "off"
+          ? hideIdLists(settings).off
+          : hideIdLists(settings).on
+        : [])
   );
 
   function openSettings(id) {
@@ -2567,10 +4493,16 @@ export function MonitorWorkspace({
   }
 
   function closeSettings() {
+    setHidePickSide("");
+    setHidePreviewIds(null);
+    hideMarqueeRef.current = null;
     setSettingsId("");
     setSettingsDraft(null);
+    setImageAdjustOpen(false);
+    setFontEditOpen(false);
     setIconLibraryOpen(false);
     setWordlampLibraryIndex(-1);
+    setIconFaceSide("");
     setImageBusy(false);
     setImageBusyLabel("");
     setImageError("");
@@ -2603,6 +4535,8 @@ export function MonitorWorkspace({
     if (!widget) return widget;
     let next = widget;
     if (next.imageSrc === url) next = { ...next, imageSrc: "", imageName: "" };
+    if (next.imageOn === url) next = { ...next, imageOn: "" };
+    if (next.imageOff === url) next = { ...next, imageOff: "" };
     if (Array.isArray(next.pictureMap) && next.pictureMap.some((row) => row?.imageSrc === url)) {
       next = {
         ...next,
@@ -2641,9 +4575,32 @@ export function MonitorWorkspace({
     }
   }
 
+  function clearHiddenArm(id) {
+    const timer = hiddenArmTimersRef.current.get(id);
+    if (timer) clearTimeout(timer);
+    hiddenArmTimersRef.current.delete(id);
+    setHiddenArm((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }
+
   async function setButtonOn(widget, on) {
     if (!running) return;
     if (lampLockedIds.has(widget.id)) return;
+    if (widget.mode === "hidden") {
+      if (hiddenArmTimersRef.current.has(widget.id)) return;
+      const target = Boolean(on);
+      setHiddenArm((prev) => ({ ...prev, [widget.id]: target }));
+      const timer = setTimeout(() => {
+        clearHiddenArm(widget.id);
+        onStatusRef.current?.(widget.id, target);
+      }, HIDDEN_ARM_MS);
+      hiddenArmTimersRef.current.set(widget.id, timer);
+      return;
+    }
     const delayMode = widget.mode !== "latch" && widget.mode !== "hidden";
     const prev = delayTimersRef.current.get(widget.id);
     if (prev) {
@@ -2688,6 +4645,13 @@ export function MonitorWorkspace({
       setCommandBusyId("");
     }
   }
+
+  const savedFrames = canEdit && !marquee ? widgetGroups(widgets) : [];
+  const selectionIsSaved = savedFrames.some(
+    (group) => group.ids.length === selectedIds.length && group.ids.every((id) => selectedIds.includes(id))
+  );
+  const groupBox = canEdit && selectedIds.length > 1 && !marquee && !selectionIsSaved ? selectionBounds(widgets, selectedIds) : null;
+  const canUngroup = widgets.some((item) => selectedIds.includes(item.id) && savedGroupIds(widgets, item).length > 1);
 
   return (
     <div
@@ -2768,7 +4732,12 @@ export function MonitorWorkspace({
                   key={item.kind}
                   className={"toolbox-item kind-io mon-tool" + (drawTool === item.kind ? " is-active" : "")}
                   draggable={canEdit}
-                  onClick={() => setDrawTool((prev) => (prev === item.kind ? "" : item.kind))}
+                  onClick={() => {
+                    setCropping(false);
+                    setCropPreview(null);
+                    cropRef.current = null;
+                    setDrawTool((prev) => (prev === item.kind ? "" : item.kind));
+                  }}
                   onDragStart={(event) => {
                     if (!canEdit) {
                       event.preventDefault();
@@ -2797,11 +4766,15 @@ export function MonitorWorkspace({
           "workspace canvas-viewport" +
           (panning ? " is-panning" : "") +
           (screenLocked ? " is-screen-locked" : "") +
-          (canEdit && drawTool ? " is-drawing" : "")
+          (canEdit && drawTool ? " is-drawing" : "") +
+          (canEdit && cropping ? " is-cropping" : "")
         }
         ref={viewportRef}
         onDragOver={(event) => event.preventDefault()}
         onDrop={applyDrop}
+        onMouseDown={(event) => {
+          if (event.button === 1) event.preventDefault();
+        }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -2861,6 +4834,24 @@ export function MonitorWorkspace({
                 onClick={sendSelectedBack}
               >
                 {t("mon.backShort")}
+              </button>
+              <button
+                className="btn btn-ghost canvas-btn"
+                type="button"
+                disabled={selectedIds.length < 2}
+                title={t("mon.group")}
+                onClick={groupSelected}
+              >
+                {t("mon.group")}
+              </button>
+              <button
+                className="btn btn-ghost canvas-btn"
+                type="button"
+                disabled={!canUngroup}
+                title={t("mon.ungroup")}
+                onClick={ungroupSelected}
+              >
+                {t("mon.ungroup")}
               </button>
               <span className="mon-arrange-split" />
               {[
@@ -2945,6 +4936,68 @@ export function MonitorWorkspace({
               >
                 {showPointLabels ? "Hide labels" : "Show labels"}
               </button>
+              <button
+                className={"btn btn-ghost canvas-btn" + (showFrame ? " is-active" : "")}
+                type="button"
+                title={t("mon.showFrame")}
+                onClick={() =>
+                  onBoardChange?.(
+                    clampBoard({
+                      ...board,
+                      w: mapW,
+                      h: mapH,
+                      custom: board.custom,
+                      showFrame: !showFrame,
+                    })
+                  )
+                }
+              >
+                {showFrame ? t("mon.hideFrame") : t("mon.showFrame")}
+              </button>
+              <button
+                className={"btn btn-ghost canvas-btn" + (cropTargetId ? " is-active" : "")}
+                type="button"
+                title={t("mon.addMapDraw")}
+                onClick={addMapPanel}
+              >
+                {t("mon.addMap")}
+              </button>
+              <button
+                className={"btn btn-ghost canvas-btn" + (cropping && !cropTargetId ? " is-active" : "")}
+                type="button"
+                title={t("mon.cropDraw")}
+                onClick={() => {
+                  setDrawTool("");
+                  setDrawPreview(null);
+                  drawRef.current = null;
+                  setCropPreview(null);
+                  cropRef.current = null;
+                  cropTargetRef.current = "";
+                  setCropTargetId("");
+                  setCropping((on) => !on);
+                }}
+              >
+                {t("mon.crop")}
+              </button>
+              <button
+                className="btn btn-ghost canvas-btn"
+                type="button"
+                onClick={() =>
+                  onBoardChange?.(
+                    clampBoard({
+                      ...board,
+                      w: mapW,
+                      h: mapH,
+                      cropMinX: "",
+                      cropMaxX: "",
+                      cropMinY: "",
+                      cropMaxY: "",
+                    })
+                  )
+                }
+              >
+                {t("mon.cropAll")}
+              </button>
             </div>
           ) : null}
         </CanvasControls>
@@ -2952,14 +5005,18 @@ export function MonitorWorkspace({
           {running
             ? amrError
               ? `AMR: ${amrError}`
-              : t("mon.runStats", { amrs: boardAmrs.length, points: mapPoints.length, parks: parks.length })
+              : t("mon.runStats", { amrs: boardScene.amrs.length, points: mapPoints.length, parks: parks.length })
             : mapError
               ? t("mon.mapError", { error: mapError })
               : locked
                 ? "Click Edit to arrange tools."
-                : drawTool
-                  ? t("mon.drawHint")
-                  : "Design your monitor layout"}
+                : cropping
+                  ? cropTargetId
+                    ? t("mon.addMapDraw")
+                    : t("mon.cropDraw")
+                  : drawTool
+                    ? t("mon.drawHint")
+                    : t("mon.editHint")}
         </div>
         <div
           className="canvas-surface"
@@ -2968,55 +5025,74 @@ export function MonitorWorkspace({
             transformOrigin: "0 0",
           }}
         >
-          <div className={"mon-board" + (canEdit ? " is-resizable" : "")} style={{ width: mapW, height: mapH }}>
-            {boardPoints.map((point) => (
+          <div
+            ref={boardRef}
+            className={
+              "mon-board" +
+              (canEdit ? " is-resizable" : "") +
+              (cropping ? " is-cropping" : "") +
+              (showFrame ? "" : " is-frameless")
+            }
+            style={{ width: mapW, height: mapH }}
+          >
+            <MapScene
+              scene={boardScene}
+              width={mapW}
+              height={mapH}
+              showLabels={showPointLabels}
+              pointWord={t("mon.point")}
+              floatMarkers
+            />
+            <CropRect box={boardCropOutline} />
+            {cropPreview && !cropPreview.id ? <CropRect box={cropPreview} active /> : null}
+            {savedFrames.map((group) => (
               <div
-                key={point.key}
-                className={"mon-park" + (point.isPark ? "" : " is-vertex")}
-                style={{ left: point.sx, top: point.sy }}
-                title={`${point.code || t("mon.point")} (${point.x}, ${point.y})`}
-              >
-                <span className="mon-park-dot" />
-                {showPointLabels && point.code ? <span className="mon-park-code">{point.code}</span> : null}
-              </div>
+                key={group.id}
+                className={
+                  "mon-select-group is-saved" +
+                  (group.ids.some((id) => selectedIds.includes(id)) ? " is-active" : "")
+                }
+                style={{
+                  left: group.box.x - 6,
+                  top: group.box.y - 6,
+                  width: group.box.w + 12,
+                  height: group.box.h + 12,
+                }}
+                onPointerDown={(event) => startGroupDrag(event, group.ids)}
+              />
             ))}
-            {running && boardRoutes.length ? (
-              <svg className="mon-route-layer" width={mapW} height={mapH} aria-hidden="true">
-                {boardRoutes.map((route) => (
-                  <path key={route.id} className="mon-route-line" d={route.d} />
-                ))}
-              </svg>
+            {groupBox ? (
+              <div
+                className="mon-select-group"
+                style={{
+                  left: groupBox.x - 6,
+                  top: groupBox.y - 6,
+                  width: groupBox.w + 12,
+                  height: groupBox.h + 12,
+                }}
+                onPointerDown={(event) => startGroupDrag(event)}
+              />
             ) : null}
-            {running
-              ? boardAmrs.map((amr) => (
-                    <div
-                      key={amr.id}
-                      className="mon-amr"
-                      style={{ left: amr.sx, top: amr.sy }}
-                      title={`${amr.name || amr.id} (${amr.x}, ${amr.y})`}
-                    >
-                      <img
-                        className="mon-amr-icon"
-                        src={agvIcon}
-                        alt=""
-                        style={{ transform: `rotate(${amr.theta}rad)` }}
-                      />
-                      <span className="mon-amr-name">{amr.name || amr.id}</span>
-                    </div>
-                  ))
-              : null}
+            {marquee ? (
+              <div
+                className={"mon-select-marquee" + (hidePickSide ? " is-hide" : "")}
+                style={{ left: marquee.x, top: marquee.y, width: marquee.w, height: marquee.h }}
+              />
+            ) : null}
             {widgets
-              .filter((widget) => widget.kind !== "map")
               .filter((widget) => !hiddenByButtons(widgets, running).has(widget.id))
               .map((widget) => {
               const isRevealing = revealingNow(revealUntil, widget.id);
               const lampLocked = lampLockedIds.has(widget.id);
+              const lampOffline = lampOfflineIds.has(widget.id);
               const lockThis = isRevealing || lampLocked;
               const lockTitle = isRevealing
                 ? t("mon.lockWait")
-                : lampLocked
-                  ? t("mon.lockLamp")
-                  : "";
+                : lampOffline
+                  ? t("mon.lockOffline")
+                  : lampLocked
+                    ? t("mon.lockLamp")
+                    : "";
               const lockPop = isRevealing ? t("mon.lockPopWait") : lampLocked ? t("mon.lockPop") : "";
               return (
               <div
@@ -3028,26 +5104,46 @@ export function MonitorWorkspace({
                   (selectedIds.includes(widget.id) || settingsId === widget.id ? " is-selected" : "") +
                   (running ? " is-live" : "") +
                   (isRevealing ? " is-revealing" : "") +
-                  (lockThis ? " is-lock-pop" : "")
+                  (lockThis ? " is-lock-pop" : "") +
+                  (cropping && widget.kind === "map" ? " is-crop-target" : "") +
+                  (cropTargetId === widget.id ? " is-crop-focus" : "") +
+                  (hideMarked.has(widget.id) ? " is-hide-target" : "") +
+                  (fontLook(widget).className ? " " + fontLook(widget).className : "")
                 }
                 style={{
                   ...widgetFrameStyle(liveStartStopFrame(widget, running, windows), theme),
+                  ...fontLook(widget).style,
                   ...(isRevealing ? { "--mon-reveal-ms": `${HIDDEN_REVEAL_MS}ms` } : {}),
+                  ...(cropping && widget.kind !== "map" ? { pointerEvents: "none" } : {}),
                 }}
                 title={isRevealing ? t("mon.lockWait") : undefined}
                 onPointerDown={(event) => {
+                  if (event.button === 1) {
+                    event.preventDefault();
+                    return;
+                  }
                   if (isRevealing) {
                     event.preventDefault();
                     event.stopPropagation();
+                    return;
+                  }
+                  if (cropping && widget.kind === "map" && event.button === 0) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    beginCrop(event, widget);
                     return;
                   }
                   startWidgetDrag(event, widget);
                 }}
                 onContextMenu={(event) => openWidgetMenu(event, widget)}
                 onDoubleClick={() => {
+                  if (hidePickSideRef.current) return;
                   if (canEdit) openSettings(widget.id);
                 }}
               >
+                {canEdit && String(widget.name || "").trim() ? (
+                  <span className="mon-node-tag">{widget.name}</span>
+                ) : null}
                 <div className={"mon-widget-reveal" + (isRevealing ? " is-playing" : "")}>
                 <WidgetBody
                   widget={widget}
@@ -3057,11 +5153,22 @@ export function MonitorWorkspace({
                   windows={windows}
                   programs={programs}
                   conWindowRows={conWindowRows}
+                  consoleLines={consoleLines}
+                  consoleExpanded={Boolean(consoleExpanded[widget.id])}
+                  onToggleConsole={(id) => {
+                    setConsoleExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
+                    setConsoleTick((tick) => tick + 1);
+                  }}
                   commandBusy={commandBusyId}
                   amrs={amrs}
                   buttonsLocked={lockThis}
+                  hiddenArming={Object.prototype.hasOwnProperty.call(hiddenArm, widget.id)}
                   lockTitle={lockTitle}
                   lockPop={lockPop}
+                  slideRef={slideRef}
+                  mapPoints={mapPoints}
+                  cropping={cropping}
+                  cropPreview={cropPreview}
                   onSetOn={(on) => {
                     if (lockThis) return;
                     setButtonOn(widget, on);
@@ -3072,7 +5179,7 @@ export function MonitorWorkspace({
                   }}
                 />
                 </div>
-                {canEdit && selectedIds.includes(widget.id) && selectedIds.length === 1 ? (
+                {canEdit && !hidePickSide && selectedIds.includes(widget.id) && selectedIds.length === 1 ? (
                   <>
                     <span
                       className="mon-rotate-arm"
@@ -3107,13 +5214,14 @@ export function MonitorWorkspace({
         </div>
       </section>
       {settings && canEdit ? (
-        <div className="confirm-overlay" onDoubleClick={closeSettings}>
+        <div className={"confirm-overlay" + (hidePickSide ? " is-canvas-pick" : "")} onDoubleClick={closeSettings}>
           <div
-            className="confirm-dialog mon-settings-dialog"
+            className="mon-settings-row"
             onClick={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
           >
+          <div className="confirm-dialog mon-settings-dialog">
             <h3>{t("mon.settingsTitle", { label: settingsLabel })}</h3>
             <div className="mon-settings-tabs" role="tablist" aria-label={t("mon.settingsTabs")}>
               <button
@@ -3148,7 +5256,32 @@ export function MonitorWorkspace({
               aria-labelledby={settingsTab === "shape" ? "mon-settings-tab-shape" : "mon-settings-tab-tool"}
             >
               {settingsTab === "tool" ? (
-              settings.kind === "lamp" || settings.kind === "numeric" ? (
+              <>
+              <section className="mon-settings-block">
+                <h4 className="mon-settings-block-title">{t("mon.settingsIdentity")}</h4>
+                <NodeIdentityFields
+                  settings={settings}
+                  onChange={patchSettings}
+                  t={t}
+                  multiline={settings.kind === "note"}
+                />
+                <div className="mon-font-edit-row">
+                  <button
+                    className={"btn btn-ghost mon-image-edit-btn" + (fontEditOpen ? " is-on" : "")}
+                    type="button"
+                    onClick={() => {
+                      setImageAdjustOpen(false);
+                      setFontEditOpen((open) => !open);
+                    }}
+                  >
+                    {t("common.edit")}
+                  </button>
+                </div>
+              </section>
+              {toolHasDetail(settings.kind) ? (
+              <section className="mon-settings-block">
+                <h4 className="mon-settings-block-title">{t("mon.settingsDetail")}</h4>
+              {settings.kind === "lamp" || settings.kind === "numeric" ? (
                 <>
                   <label className="mon-prop">
                     <span>{t("mon.dataSource")}</span>
@@ -3173,10 +5306,6 @@ export function MonitorWorkspace({
                             ioName: "",
                             positionName: "",
                             windowName: settings.kind === "lamp" ? "" : settings.windowName || "",
-                            name:
-                              settings.kind === "lamp"
-                                ? settings.amrId || ""
-                                : settings.windowName || "",
                             amrId: settings.kind === "lamp" ? settings.amrId || "" : "",
                             hiddenButtonId: settings.kind === "lamp" ? settings.hiddenButtonId || "" : "",
                             on: false,
@@ -3193,7 +5322,6 @@ export function MonitorWorkspace({
                             windowName: "",
                             positionName: settings.positionName || "",
                             amrId: settings.amrId || "1",
-                            name: settings.positionName || "",
                             hiddenButtonId: "",
                             on: false,
                           });
@@ -3202,7 +5330,7 @@ export function MonitorWorkspace({
                         if (source === "program") {
                           const programName =
                             String(settings.programName || "").trim() ||
-                            String(settings.text || "").trim() ||
+                            String(settings.name || "").trim() ||
                             nextProgramName(widgets, settings.id);
                           patchSettings({
                             mode: "program",
@@ -3212,7 +5340,6 @@ export function MonitorWorkspace({
                             ioName: "",
                             windowName: "",
                             positionName: "",
-                            name: programName,
                             programName,
                             hiddenButtonId: "",
                             on: false,
@@ -3225,7 +5352,6 @@ export function MonitorWorkspace({
                           windowName: "",
                           positionName: "",
                           amrId: settings.kind === "lamp" ? "" : settings.amrId,
-                          name: settings.ioCode || "",
                           hiddenButtonId: "",
                           on: false,
                         });
@@ -3248,7 +5374,6 @@ export function MonitorWorkspace({
                         onChange={(event) =>
                           patchSettings({
                             programName: event.target.value,
-                            name: event.target.value,
                           })
                         }
                         placeholder="Program"
@@ -3270,7 +5395,6 @@ export function MonitorWorkspace({
                             onPick={(amrId) =>
                               patchSettings({
                                 amrId,
-                                name: amrId,
                                 windowName: "",
                                 on: lampOnFromAmrStatus({ amrId }, conWindowRows),
                               })
@@ -3280,55 +5404,50 @@ export function MonitorWorkspace({
                       ) : (
                         <label className="mon-prop">
                           <span>Window</span>
-                          <select
+                          <FilterSelect
                             value={settings.windowName || ""}
-                            onChange={(event) => {
-                              const windowName = event.target.value;
+                            placeholder={windows.length ? t("mon.pickWindow") : t("mon.noWindow")}
+                            emptyLabel={windows.length ? t("mon.pickWindow") : t("mon.noWindow")}
+                            allowEmpty
+                            options={(settings.windowName && !windows.some((row) => row.window_name === settings.windowName)
+                              ? [{ window_name: settings.windowName, status: "" }, ...windows]
+                              : windows
+                            ).map((row) => ({
+                              value: row.window_name,
+                              label: `${row.window_name}${row.status ? ` · status ${row.status}` : ""}`,
+                            }))}
+                            onChange={(windowName) => {
                               const row = windows.find((item) => item.window_name === windowName);
                               patchSettings({
                                 mode: "window",
                                 windowName,
-                                name: windowName,
                                 on: String(row?.status) === "3",
                               });
                             }}
-                          >
-                            <option value="">
-                              {windows.length ? t("mon.pickWindow") : t("mon.noWindow")}
-                            </option>
-                            {(settings.windowName && !windows.some((row) => row.window_name === settings.windowName)
-                              ? [{ window_name: settings.windowName, status: "" }, ...windows]
-                              : windows
-                            ).map((row) => (
-                              <option key={row.window_name} value={row.window_name}>
-                                {row.window_name}
-                                {row.status ? ` · status ${row.status}` : ""}
-                              </option>
-                            ))}
-                          </select>
+                          />
                         </label>
                       )}
                       
                       {settings.kind === "lamp" ? (
                         <label className="mon-prop">
                           <span>Hidden button</span>
-                          <select
+                          <FilterSelect
                             value={settings.hiddenButtonId || ""}
-                            onChange={(event) => patchSettings({ hiddenButtonId: event.target.value })}
-                          >
-                            <option value="">
-                              {hiddenButtons.length ? t("mon.noHiddenBind") : t("mon.noHiddenButton")}
-                            </option>
-                            {hiddenButtons.map((btn) => (
-                              <option key={btn.id} value={btn.id}>
-                                {btn.name || btn.text || btn.id}
-                              </option>
-                            ))}
-                            {settings.hiddenButtonId &&
-                            !hiddenButtons.some((btn) => btn.id === settings.hiddenButtonId) ? (
-                              <option value={settings.hiddenButtonId}>{settings.hiddenButtonId}</option>
-                            ) : null}
-                          </select>
+                            placeholder={hiddenButtons.length ? t("mon.noHiddenBind") : t("mon.noHiddenButton")}
+                            emptyLabel={hiddenButtons.length ? t("mon.noHiddenBind") : t("mon.noHiddenButton")}
+                            allowEmpty
+                            options={[
+                              ...hiddenButtons.map((btn) => ({
+                                value: btn.id,
+                                label: btn.name || btn.text || btn.id,
+                              })),
+                              ...(settings.hiddenButtonId &&
+                              !hiddenButtons.some((btn) => btn.id === settings.hiddenButtonId)
+                                ? [{ value: settings.hiddenButtonId, label: settings.hiddenButtonId }]
+                                : []),
+                            ]}
+                            onChange={(hiddenButtonId) => patchSettings({ hiddenButtonId })}
+                          />
                           <p className="mon-settings-empty">
                             {t("mon.lampLockHint")}
                           </p>
@@ -3349,31 +5468,29 @@ export function MonitorWorkspace({
                       </label>
                       <label className="mon-prop">
                         <span>Position</span>
-                        <input
-                          list={`mon-pos-${settings.id}`}
+                        <FilterSelect
                           value={settings.positionName || ""}
-                          onChange={(event) => {
-                            const positionName = event.target.value;
+                          placeholder={t("mon.pickPosition")}
+                          emptyLabel={t("mon.pickPosition")}
+                          allowEmpty
+                          options={[
+                            ...new Set(
+                              [
+                                ...(Array.isArray(parks) ? parks : []).map((p) => String(p.code || "").trim()),
+                                ...(Array.isArray(mapPoints) ? mapPoints : []).map((p) => String(p.code || "").trim()),
+                                ...(Array.isArray(amrs) ? amrs : []).map((a) => String(a.positionName || "").trim()),
+                                String(settings.positionName || "").trim(),
+                              ].filter(Boolean)
+                            ),
+                          ].map((code) => ({ value: code, label: code }))}
+                          onChange={(positionName) => {
                             patchSettings({
                               mode: "position",
                               positionName,
-                              name: positionName,
                               on: false,
                             });
                           }}
-                          placeholder={t("mon.pickPosition")}
                         />
-                        <datalist id={`mon-pos-${settings.id}`}>
-                          {[
-                            ...new Set([
-                              ...(Array.isArray(parks) ? parks : []).map((p) => String(p.code || "").trim()),
-                              ...(Array.isArray(mapPoints) ? mapPoints : []).map((p) => String(p.code || "").trim()),
-                              ...(Array.isArray(amrs) ? amrs : []).map((a) => String(a.positionName || "").trim()),
-                            ].filter(Boolean)),
-                          ].map((code) => (
-                            <option key={code} value={code} />
-                          ))}
-                        </datalist>
                       </label>
                       
                     </>
@@ -3381,83 +5498,69 @@ export function MonitorWorkspace({
                     <>
                   <label className="mon-prop">
                     <span>IP</span>
-                    <select
+                    <FilterSelect
                       value={settings.ip || ""}
-                      onChange={(event) => {
-                        const ip = event.target.value;
+                      placeholder={uniqueIps(ioStatus).length ? t("mon.pickIp") : t("mon.noIoData")}
+                      emptyLabel={uniqueIps(ioStatus).length ? t("mon.pickIp") : t("mon.noIoData")}
+                      allowEmpty
+                      options={(settings.ip && !uniqueIps(ioStatus).includes(settings.ip)
+                        ? [settings.ip, ...uniqueIps(ioStatus)]
+                        : uniqueIps(ioStatus)
+                      ).map((ip) => ({ value: ip, label: ip }))}
+                      onChange={(ip) => {
                         const still = iosForIp(ioStatus, ip).find((row) => row.ioCode === settings.ioCode);
                         patchSettings({
                           ip,
                           ioCode: still ? still.ioCode : "",
                           ioName: still ? still.name : "",
-                          name: still ? still.ioCode : "",
                           on: false,
                         });
                       }}
-                    >
-                      <option value="">{uniqueIps(ioStatus).length ? t("mon.pickIp") : t("mon.noIoData")}</option>
-                      {(settings.ip && !uniqueIps(ioStatus).includes(settings.ip)
-                        ? [settings.ip, ...uniqueIps(ioStatus)]
-                        : uniqueIps(ioStatus)
-                      ).map((ip) => (
-                        <option key={ip} value={ip}>
-                          {ip}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </label>
                   <label className="mon-prop">
                     <span>Input/Output</span>
-                    <select
+                    <FilterSelect
                       value={settings.ioCode || ""}
                       disabled={!settings.ip}
-                      onChange={(event) => {
-                        const ioCode = event.target.value;
-                        const row = iosForIp(ioStatus, settings.ip).find((item) => item.ioCode === ioCode);
-                        patchSettings({
-                          ioCode: row?.ioCode || ioCode,
-                          ioName: row?.name || "",
-                          name: row?.ioCode || ioCode,
-                          on: Number(row?.status) === 1,
-                        });
-                      }}
-                    >
-                      <option value="">
-                        {settings.ip
+                      placeholder={
+                        settings.ip
                           ? iosForIp(ioStatus, settings.ip).length
                             ? t("mon.pickIo")
                             : t("mon.ipNoIo")
-                          : t("mon.pickIpFirst")}
-                      </option>
-                      {(settings.ioCode &&
+                          : t("mon.pickIpFirst")
+                      }
+                      emptyLabel={
+                        settings.ip
+                          ? iosForIp(ioStatus, settings.ip).length
+                            ? t("mon.pickIo")
+                            : t("mon.ipNoIo")
+                          : t("mon.pickIpFirst")
+                      }
+                      allowEmpty
+                      options={(settings.ioCode &&
                       !iosForIp(ioStatus, settings.ip).some((row) => row.ioCode === settings.ioCode)
                         ? [
                             { ioCode: settings.ioCode, name: settings.ioName || settings.ioCode },
                             ...iosForIp(ioStatus, settings.ip),
                           ]
                         : iosForIp(ioStatus, settings.ip)
-                      ).map((row) => (
-                        <option key={row.ioCode} value={row.ioCode}>
-                          {ioOptionLabel(row)}
-                        </option>
-                      ))}
-                    </select>
+                      ).map((row) => ({ value: row.ioCode, label: ioOptionLabel(row) }))}
+                      onChange={(ioCode) => {
+                        const row = iosForIp(ioStatus, settings.ip).find((item) => item.ioCode === ioCode);
+                        patchSettings({
+                          ioCode: row?.ioCode || ioCode,
+                          ioName: row?.name || "",
+                          on: Number(row?.status) === 1,
+                        });
+                      }}
+                    />
                   </label>
                   
                     </>
                   )}
                   {settings.kind === "numeric" ? (
                     <>
-                      {isProgramNumeric(settings) ? null : (
-                        <label className="mon-prop">
-                          <span>{t("tool.numericLabel")}</span>
-                          <input
-                            value={settings.text || ""}
-                            onChange={(event) => patchSettings({ text: event.target.value })}
-                            placeholder="Count"
-                          />
-                        </label>
-                      )}
                       <label className="mon-prop">
                         <span>{t("tool.numericCount")}</span>
                         <div className="mon-delay-row mon-count-row">
@@ -3484,22 +5587,17 @@ export function MonitorWorkspace({
                 </>
               ) : settings.kind === "button" ? (
                 <>
-                  <label className="mon-prop">
-                    <span>Name</span>
-                    <input
-                      value={settings.name || ""}
-                      onChange={(event) => patchSettings({ name: event.target.value })}
-                      placeholder="BTN01"
-                    />
-                  </label>
-                  <label className="mon-prop">
-                    <span>Text</span>
-                    <input
-                      value={settings.text}
-                      onChange={(event) => patchSettings({ text: event.target.value })}
-                      placeholder={t("mon.buttonTextPh")}
-                    />
-                  </label>
+                  <ButtonFaceTabs
+                    key={`${settings.id}-face`}
+                    settings={settings}
+                    onChange={patchSettings}
+                    onOpenLibrary={(side) => {
+                      setIconFaceSide(side === "on" ? "on" : "off");
+                      setWordlampLibraryIndex(-1);
+                      setIconLibraryOpen(true);
+                    }}
+                    t={t}
+                  />
                   <label className="mon-prop">
                     <span>{t("mon.buttonType")}</span>
                     <select
@@ -3512,15 +5610,18 @@ export function MonitorWorkspace({
                               ? "set"
                               : "momentary"
                       }
-                      onChange={(event) =>
+                      onChange={(event) => {
+                        if (event.target.value !== "hidden") setHidePickSide("");
                         patchSettings({
                           mode: event.target.value,
                           on: false,
-                          hideIds: event.target.value === "hidden" ? settings.hideIds || [] : [],
+                          hideIds: event.target.value === "hidden" ? [...new Set([...hideIdLists(settings).on, ...hideIdLists(settings).off])] : [],
+                          hideIdsOn: event.target.value === "hidden" ? hideIdLists(settings).on : [],
+                          hideIdsOff: event.target.value === "hidden" ? hideIdLists(settings).off : [],
                           setWordId: event.target.value === "set" ? settings.setWordId || "" : "",
                           setValue: event.target.value === "set" ? settings.setValue || "" : "",
-                        })
-                      }
+                        });
+                      }}
                     >
                       <option value="momentary">Delay</option>
                       <option value="latch">ON / OFF</option>
@@ -3529,54 +5630,49 @@ export function MonitorWorkspace({
                     </select>
                   </label>
                   {settings.mode === "hidden" ? (
-                    <>
-                      <label className="mon-prop">
-                        <span>{t("mon.pickNodes")}</span>
-                        <select
-                          multiple
-                          size={Math.min(8, Math.max(3, widgets.length))}
-                          value={settings.hideIds || []}
-                          onChange={(event) => {
-                            const hideIds = Array.from(event.target.selectedOptions).map((opt) => opt.value);
-                            patchSettings({ hideIds });
-                          }}
-                        >
-                          {widgets
-                            .filter((item) => item.id !== settings.id)
-                            .map((item) => (
-                              <option key={item.id} value={item.id}>
-                                {((findMonitorTool(item.kind)?.labelKey
-                                  ? t(findMonitorTool(item.kind).labelKey)
-                                  : findMonitorTool(item.kind)?.label) || item.kind) +
-                                  " · " +
-                                  (item.name || item.text || item.id.slice(0, 8))}
-                              </option>
-                            ))}
-                        </select>
-                      </label>
-                      <p className="mon-settings-empty">{t("mon.hideRun")}</p>
-                    </>
+                    <HideNodePicker
+                      key={`${settings.id}-hide`}
+                      widgets={widgets}
+                      settings={settings}
+                      t={t}
+                      picking={Boolean(hidePickSide)}
+                      onTogglePick={(side) => {
+                        setHidePickSide((current) => {
+                          if (current === side) return "";
+                          setDrawTool("");
+                          setDrawPreview(null);
+                          drawRef.current = null;
+                          return side;
+                        });
+                      }}
+                      onPickSide={(side) => setHidePickSide(side)}
+                      onChange={patchSettings}
+                    />
                   ) : settings.mode === "set" ? (
                     <>
                       <label className="mon-prop">
                         <span>Word lamp</span>
-                        <select
+                        <FilterSelect
                           value={settings.setWordId || ""}
-                          onChange={(event) => patchSettings({ setWordId: event.target.value })}
-                        >
-                          <option value="">
-                            {widgets.some((item) => item.kind === "wordlamp")
+                          placeholder={
+                            widgets.some((item) => item.kind === "wordlamp")
                               ? t("block.wordlampPick")
-                              : t("block.wordlampEmpty")}
-                          </option>
-                          {widgets
+                              : t("block.wordlampEmpty")
+                          }
+                          emptyLabel={
+                            widgets.some((item) => item.kind === "wordlamp")
+                              ? t("block.wordlampPick")
+                              : t("block.wordlampEmpty")
+                          }
+                          allowEmpty
+                          options={widgets
                             .filter((item) => item.kind === "wordlamp")
-                            .map((item) => (
-                              <option key={item.id} value={item.id}>
-                                {item.name || item.text || item.id.slice(0, 8)}
-                              </option>
-                            ))}
-                        </select>
+                            .map((item) => ({
+                              value: item.id,
+                              label: item.name || item.text || item.id.slice(0, 8),
+                            }))}
+                          onChange={(setWordId) => patchSettings({ setWordId })}
+                        />
                       </label>
                       <label className="mon-prop">
                         <span>{t("block.wordlampValue")}</span>
@@ -3679,13 +5775,61 @@ export function MonitorWorkspace({
                       {t("mon.checkLiftHint", { status: settings.checkLiftStatus === "FULL" ? "FULL" : "EMPTY" })}
                     </p>
                   ) : null}
-                  <p className="mon-settings-empty">{t("mon.useIcon")}</p>
-                  <IconLibraryFields
-                    imageSrc={settings.imageSrc}
-                    onOpen={() => setIconLibraryOpen(true)}
-                    onClear={() => patchSettings({ imageSrc: "", imageName: "" })}
-                    t={t}
-                  />
+                </>
+              ) : settings.kind === "map" ? (
+                <>
+                  <p className="mon-settings-empty">{t("mon.cropHint")}</p>
+                  <button
+                    className="btn btn-ghost"
+                    type="button"
+                    onClick={() => {
+                      setDrawTool("");
+                      setCropPreview(null);
+                      cropRef.current = null;
+                      cropTargetRef.current = settings.id;
+                      setCropTargetId(settings.id);
+                      setSelectedIds([settings.id]);
+                      setCropping(true);
+                      closeSettings();
+                    }}
+                  >
+                    {t("mon.crop")}
+                  </button>
+                  <label className="mon-prop mon-prop-check">
+                    <span>{t("mon.showLabels")}</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.showPointLabels !== false}
+                      onChange={(event) => patchSettings({ showPointLabels: event.target.checked })}
+                    />
+                  </label>
+                  <label className="mon-prop mon-prop-check">
+                    <span>{t("mon.showFrame")}</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.showFrame !== false}
+                      onChange={(event) => patchSettings({ showFrame: event.target.checked })}
+                    />
+                  </label>
+                  <label className="mon-prop mon-prop-check">
+                    <span>{t("mon.showMapName")}</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.showMapName !== false}
+                      onChange={(event) => patchSettings({ showMapName: event.target.checked })}
+                    />
+                  </label>
+                  <button
+                    className="btn btn-ghost"
+                    type="button"
+                    onClick={() => {
+                      const cleared = { cropMinX: "", cropMaxX: "", cropMinY: "", cropMaxY: "" };
+                      onChange(widgets.map((item) => (item.id === settings.id ? { ...item, ...cleared } : item)));
+                      patchSettings(cleared);
+                    }}
+                  >
+                    {t("mon.cropAll")}
+                  </button>
                 </>
               ) : settings.kind === "image" ? (
                 <>
@@ -3707,14 +5851,28 @@ export function MonitorWorkspace({
                   </button>
                   {settings.imageSrc ? (
                     <div className="mon-image-preview">
-                      <img src={settings.imageSrc} alt="" />
-                      <button
-                        className="btn btn-ghost"
-                        type="button"
-                        onClick={() => patchSettings({ imageSrc: "" })}
-                      >
-                        {t("common.cancel")}
-                      </button>
+                      <span className="mon-image-frame is-preview">
+                        <FilteredImage widget={settings} scope="preview" className="mon-image is-preview" />
+                      </span>
+                      <div className="mon-image-preview-actions">
+                        <button
+                          className="btn btn-ghost"
+                          type="button"
+                          onClick={() => patchSettings({ imageSrc: "" })}
+                        >
+                          {t("common.cancel")}
+                        </button>
+                        <button
+                          className={"btn btn-ghost mon-image-edit-btn" + (imageAdjustOpen ? " is-on" : "")}
+                          type="button"
+                          onClick={() => {
+                            setFontEditOpen(false);
+                            setImageAdjustOpen((open) => !open);
+                          }}
+                        >
+                          {t("common.edit")}
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <p className="mon-settings-empty">{t("mon.noImagePick")}</p>
@@ -3736,15 +5894,6 @@ export function MonitorWorkspace({
                 </>
               ) : settings.kind === "wordlamp" ? (
                 <>
-                  <label className="mon-prop">
-                    <span>Name</span>
-                    <input
-                      value={settings.name || ""}
-                      onChange={(event) => patchSettings({ name: event.target.value })}
-                      placeholder="Word lamp"
-                    />
-                  </label>
-                  
                   {(settings.pictureMap || []).map((row, index) => (
                     <div key={`${row.code}-${index}`} className="mon-picture-row">
                       <label className="mon-prop mon-picture-code">
@@ -3813,14 +5962,6 @@ export function MonitorWorkspace({
               ) : settings.kind === "amrmonitor" ? (
                 <>
                   <label className="mon-prop">
-                    <span>Name</span>
-                    <input
-                      value={settings.name || ""}
-                      onChange={(event) => patchSettings({ name: event.target.value })}
-                      placeholder={`AMR ${settings.amrId || "1"}`}
-                    />
-                  </label>
-                  <label className="mon-prop">
                     <span>{t("field.amr")}</span>
                     <AmrIdSelect
                       value={settings.amrId || "1"}
@@ -3870,13 +6011,6 @@ export function MonitorWorkspace({
               ) : isCommandKind(settings.kind) ? (
                 <>
                   <label className="mon-prop">
-                    <span>{t("mon.buttonLabel")}</span>
-                    <input
-                      value={settings.text}
-                      onChange={(event) => patchSettings({ text: event.target.value })}
-                    />
-                  </label>
-                  <label className="mon-prop">
                     <span>{t("field.amr")}</span>
                     <AmrIdSelect
                       value={settings.amrId || "1"}
@@ -3896,13 +6030,6 @@ export function MonitorWorkspace({
               ) : settings.kind === "battery" ? (
                 <>
                   <label className="mon-prop">
-                    <span>{t("mon.textIdle")}</span>
-                    <input
-                      value={settings.text}
-                      onChange={(event) => patchSettings({ text: event.target.value })}
-                    />
-                  </label>
-                  <label className="mon-prop">
                     <span>{t("field.amr")}</span>
                     <AmrIdSelect
                       value={settings.amrId || "1"}
@@ -3913,6 +6040,24 @@ export function MonitorWorkspace({
                     />
                   </label>
                   <p className="mon-settings-empty">{t("mon.everySecond")}</p>
+                </>
+              ) : settings.kind === "windowlog" ? (
+                <>
+                  <label className="mon-prop">
+                    <span>Window</span>
+                    <FilterSelect
+                      value={settings.windowName || ""}
+                      placeholder={consoleWindows.length ? t("mon.pickWindow") : t("mon.noWindow")}
+                      emptyLabel={consoleWindows.length ? t("mon.pickWindow") : t("mon.noWindow")}
+                      allowEmpty
+                      options={(settings.windowName && !consoleWindows.includes(settings.windowName)
+                        ? [settings.windowName, ...consoleWindows]
+                        : consoleWindows
+                      ).map((name) => ({ value: name, label: name }))}
+                      onChange={(windowName) => patchSettings({ windowName })}
+                    />
+                  </label>
+                  <p className="mon-settings-empty">{t("mon.consoleHint")}</p>
                 </>
               ) : settings.kind === "datetime" ? (
                 <>
@@ -3958,30 +6103,18 @@ export function MonitorWorkspace({
                     />
                   </label>
                 ) : null
+              ) : null}
+              </section>
+              ) : null}
+              </>
               ) : (
-                <label className="mon-prop">
-                  <span>{t("mon.text")}</span>
-                  {settings.kind === "note" ? (
-                    <textarea
-                      rows={3}
-                      value={settings.text}
-                      onChange={(event) => patchSettings({ text: event.target.value })}
-                    />
-                  ) : (
-                    <input
-                      value={settings.text}
-                      onChange={(event) => patchSettings({ text: event.target.value })}
-                    />
-                  )}
-                </label>
-              )) : (
               <div className="mon-shape-editor">
                 <div className="mon-shape-head">
-                  <span
+                    <span
                     className={"mon-shape-swatch is-" + (settings.shape || defaultShape(settings.kind))}
                     style={{
-                      background: toColorInput(settings.fillColor, toColorInput(defaultFillColor(settings.kind), "#12353a")),
-                      borderColor: toColorInput(settings.borderColor, toColorInput(defaultBorderColor(settings.kind), "#5eead4")),
+                      background: paintColor(settings.fillColor, toColorInput(defaultFillColor(settings.kind), "#12353a")),
+                      borderColor: paintColor(settings.borderColor, toColorInput(defaultBorderColor(settings.kind), "#5eead4")),
                       color: toColorInput(settings.frontColor, toColorInput(defaultFrontColor(settings.kind), "#e8eef7")),
                       borderRadius:
                         (settings.shape || defaultShape(settings.kind)) === "ellipse"
@@ -4035,28 +6168,20 @@ export function MonitorWorkspace({
                     />
                   </label>
                   <div className="mon-shape-size">
-                    <label className="mon-prop">
-                      <span>{t("mon.width")}</span>
-                      <input
-                        type="number"
-                        min={minSize(settings.kind).w}
-                        value={settings.w}
-                        onChange={(event) =>
-                          patchSettings({ w: Math.max(minSize(settings.kind).w, Number(event.target.value) || 0) })
-                        }
-                      />
-                    </label>
-                    <label className="mon-prop">
-                      <span>{t("mon.height")}</span>
-                      <input
-                        type="number"
-                        min={minSize(settings.kind).h}
-                        value={settings.h}
-                        onChange={(event) =>
-                          patchSettings({ h: Math.max(minSize(settings.kind).h, Number(event.target.value) || 0) })
-                        }
-                      />
-                    </label>
+                    <SizeField
+                      key={`${settings.id}-w`}
+                      label={t("mon.width")}
+                      value={settings.w}
+                      min={minSize(settings.kind).w}
+                      onCommit={(w) => patchSettings({ w })}
+                    />
+                    <SizeField
+                      key={`${settings.id}-h`}
+                      label={t("mon.height")}
+                      value={settings.h}
+                      min={minSize(settings.kind).h}
+                      onCommit={(h) => patchSettings({ h })}
+                    />
                   </div>
                 </div>
                 <div className="mon-shape-group">
@@ -4067,32 +6192,72 @@ export function MonitorWorkspace({
                       <div className="mon-color-row">
                         <input
                           type="color"
-                          value={toColorInput(settings.fillColor, toColorInput(defaultFillColor(settings.kind), "#12353a"))}
-                          onChange={(event) => patchSettings({ fillColor: event.target.value })}
+                          value={pickerHex(settings.fillColor, defaultFillColor(settings.kind))}
+                          onChange={(event) =>
+                            patchSettings({
+                              fillColor: colorWithAlpha(
+                                event.target.value,
+                                isNoneColor(settings.fillColor) ? 1 : colorAlphaPercent(settings.fillColor) / 100,
+                                event.target.value
+                              ),
+                            })
+                          }
                         />
                         <input
-                          value={settings.fillColor || defaultFillColor(settings.kind)}
-                          onChange={(event) => patchSettings({ fillColor: event.target.value })}
-                          placeholder="transparent"
+                          value={shownColor(settings.fillColor, defaultFillColor(settings.kind))}
+                          onChange={(event) => patchSettings({ fillColor: commitColorText(event.target.value) })}
+                          placeholder="none"
                         />
                       </div>
+                      <button
+                        className={"btn btn-ghost mon-color-none" + (isNoneColor(settings.fillColor) ? " is-on" : "")}
+                        type="button"
+                        onClick={() => patchSettings({ fillColor: "transparent" })}
+                      >
+                        {t("mon.colorNone")}
+                      </button>
                     </label>
                     <label className="mon-prop">
                       <span>{t("mon.border")}</span>
                       <div className="mon-color-row">
                         <input
                           type="color"
-                          value={toColorInput(settings.borderColor, toColorInput(defaultBorderColor(settings.kind), "#5eead4"))}
+                          value={pickerHex(settings.borderColor, defaultBorderColor(settings.kind))}
                           onChange={(event) => patchSettings({ borderColor: event.target.value })}
                         />
                         <input
-                          value={settings.borderColor || defaultBorderColor(settings.kind)}
-                          onChange={(event) => patchSettings({ borderColor: event.target.value })}
-                          placeholder="transparent"
+                          value={shownColor(settings.borderColor, defaultBorderColor(settings.kind))}
+                          onChange={(event) => patchSettings({ borderColor: commitColorText(event.target.value) })}
+                          placeholder="none"
                         />
                       </div>
+                      <button
+                        className={"btn btn-ghost mon-color-none" + (isNoneColor(settings.borderColor) ? " is-on" : "")}
+                        type="button"
+                        onClick={() => patchSettings({ borderColor: "transparent" })}
+                      >
+                        {t("mon.colorNone")}
+                      </button>
                     </label>
                   </div>
+                  <label className="mon-prop">
+                    <span>{t("mon.fillBright", { n: colorAlphaPercent(settings.fillColor) })}</span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      value={colorAlphaPercent(settings.fillColor)}
+                      onChange={(event) =>
+                        patchSettings({
+                          fillColor: colorWithAlpha(
+                            settings.fillColor,
+                            Number(event.target.value) / 100,
+                            defaultFillColor(settings.kind)
+                          ),
+                        })
+                      }
+                    />
+                  </label>
                   <label className="mon-prop">
                     <span>{t("mon.frontColor")}</span>
                     <div className="mon-color-row">
@@ -4134,6 +6299,7 @@ export function MonitorWorkspace({
                 onClick={() => {
                   setIconLibraryOpen(false);
                   setWordlampLibraryIndex(-1);
+                  setIconFaceSide("");
                 }}
               >
                 <div
@@ -4150,6 +6316,7 @@ export function MonitorWorkspace({
                       onClick={() => {
                         setIconLibraryOpen(false);
                         setWordlampLibraryIndex(-1);
+                        setIconFaceSide("");
                       }}
                     >
                       {t("common.close")}
@@ -4165,18 +6332,25 @@ export function MonitorWorkspace({
                         const currentSrc =
                           settings.kind === "wordlamp"
                             ? settings.pictureMap?.[wordlampLibraryIndex]?.imageSrc
-                            : settings.imageSrc;
+                            : settings.kind === "button" && iconFaceSide === "on"
+                              ? settings.imageOn || settings.imageSrc
+                              : settings.kind === "button" && iconFaceSide === "off"
+                                ? settings.imageOff || settings.imageSrc
+                                : settings.imageSrc;
                         const selected = currentSrc === item.url;
                         const pickImage = () => {
                           if (settings.kind === "wordlamp" && wordlampLibraryIndex >= 0) {
                             patchPictureRow(wordlampLibraryIndex, { imageSrc: item.url });
                           } else if (settings.kind === "image") {
                             patchSettings({ imageSrc: item.url });
+                          } else if (settings.kind === "button" && (iconFaceSide === "on" || iconFaceSide === "off")) {
+                            patchSettings({ [iconFaceSide === "on" ? "imageOn" : "imageOff"]: item.url });
                           } else {
                             patchSettings({ imageSrc: item.url, imageName: label });
                           }
                           setIconLibraryOpen(false);
                           setWordlampLibraryIndex(-1);
+                          setIconFaceSide("");
                         };
                         if (settings.kind === "image") {
                           return (
@@ -4221,6 +6395,28 @@ export function MonitorWorkspace({
                 </div>
               </div>
             ) : null}
+          </div>
+          {imageAdjustOpen && settings.kind === "image" ? (
+            <aside className="mon-image-edit-pop" role="dialog" aria-label={t("common.edit")}>
+              <div className="mon-icon-library-head">
+                <span>{t("common.edit")}</span>
+                <button className="btn btn-ghost" type="button" onClick={() => setImageAdjustOpen(false)}>
+                  {t("common.close")}
+                </button>
+              </div>
+              <ImageAdjustFields settings={settings} onChange={patchSettings} t={t} />
+            </aside>
+          ) : fontEditOpen ? (
+            <aside className="mon-image-edit-pop" role="dialog" aria-label={t("mon.fontEdit")}>
+              <div className="mon-icon-library-head">
+                <span>{t("mon.fontEdit")}</span>
+                <button className="btn btn-ghost" type="button" onClick={() => setFontEditOpen(false)}>
+                  {t("common.close")}
+                </button>
+              </div>
+              <FontEditFields settings={settings} onChange={patchSettings} t={t} />
+            </aside>
+          ) : null}
           </div>
         </div>
       ) : null}
@@ -4269,6 +6465,13 @@ export function MonitorWorkspace({
           </button>
           <button type="button" onClick={sendSelectedBack}>
             {t("mon.back")}
+          </button>
+          <span className="mon-context-split" />
+          <button type="button" disabled={selectedList().length < 2} onClick={groupSelected}>
+            {t("mon.group")}
+          </button>
+          <button type="button" disabled={!canUngroup} onClick={ungroupSelected}>
+            {t("mon.ungroup")}
           </button>
           <span className="mon-context-split" />
           <button type="button" disabled={!selectedList().length} onClick={() => copySelected()}>

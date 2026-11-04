@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
-import { getBatteryLogs, getOrderLogs } from "@/services/logsService.js";
+import csvIcon from "@/assets/icons/csv.png";
+import { FilterSelect } from "@/components/FilterSelect.jsx";
+import { API_PATHS } from "@/constants/api.js";
+import { downloadLogsCsv, getBatteryLogs, getOrderLogs } from "@/services/logsService.js";
 import { usePrefs } from "@/hooks/usePrefs.js";
 
 const PAGE_SIZE = 50;
@@ -15,15 +18,8 @@ function formatStamp(value) {
   return `${pad2(date.getDate())}/${pad2(date.getMonth() + 1)}/${pad2(date.getFullYear() % 100)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
 }
 
-function statusClass(status) {
-  const raw = String(status || "").toLowerCase();
-  if (raw === "complete" || raw === "ok" || raw === "done") return "is-ok";
-  if (raw === "cancel" || raw === "cancelled" || raw === "error" || raw === "fail") return "is-bad";
-  return "";
-}
-
 export function Logs() {
-  const { t } = usePrefs();
+  const { t, locale } = usePrefs();
   const [tab, setTab] = useState("order");
   const [windowName, setWindowName] = useState("");
   const [windows, setWindows] = useState([]);
@@ -31,6 +27,7 @@ export function Logs() {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
 
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -85,6 +82,27 @@ export function Logs() {
     setPage(1);
   }
 
+  async function exportCsv() {
+    if (exporting || total === 0) return;
+    if (tab === "order" && !windowName) return;
+    setExporting(true);
+    setError("");
+    try {
+      const lang = locale === "en" ? "en" : "th";
+      if (tab === "battery") {
+        const query = new URLSearchParams({ lang });
+        await downloadLogsCsv(`${API_PATHS.logsBatteryCsv}?${query}`, "monitor-battery.csv");
+      } else {
+        const query = new URLSearchParams({ window: windowName, lang });
+        await downloadLogsCsv(`${API_PATHS.logsOrdersCsv}?${query}`, "monitor-order.csv");
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
     <section className="page-view logs-page">
       <div className="view-toolbar">
@@ -112,25 +130,41 @@ export function Logs() {
           </button>
         </div>
 
-        {tab === "order" ? (
-          <div className="logs-windows" role="tablist" aria-label={t("logs.windows")}>
-            {windows.length ? (
-              windows.map((item) => (
-                <button
-                  key={item.name || "(empty)"}
-                  type="button"
-                  className={"logs-window" + (item.name === windowName ? " is-on" : "")}
-                  onClick={() => selectWindow(item.name)}
-                >
-                  <strong>{item.name || t("logs.noWindow")}</strong>
-                  <span>{item.count}</span>
-                </button>
-              ))
-            ) : (
-              <p className="section-help">{loading ? t("common.loading") : t("logs.emptyWindows")}</p>
-            )}
-          </div>
-        ) : null}
+        <div className="logs-tools">
+          {tab === "order" ? (
+            <div className="logs-windows">
+              {windows.length ? (
+                <FilterSelect
+                  value={windowName}
+                  placeholder={t("logs.windowPh")}
+                  menuClassName="logs-window-menu"
+                  options={[...windows]
+                    .map((item) => {
+                      const key = item.name || t("logs.noWindow");
+                      const shown = String(item.windowName || "").trim();
+                      const title = shown && shown !== item.name ? `${key} · ${shown}` : key;
+                      return { value: item.name, label: `${title} · ${item.count}` };
+                    })
+                    .sort((a, b) => a.label.localeCompare(b.label, locale, { numeric: true, sensitivity: "base" }))}
+                  onChange={selectWindow}
+                />
+              ) : (
+                <p className="section-help">{loading ? t("common.loading") : t("logs.emptyWindows")}</p>
+              )}
+            </div>
+          ) : (
+            <span />
+          )}
+          <button
+            className="btn btn-ghost toolbar-icon-btn logs-export"
+            type="button"
+            disabled={exporting || loading || total === 0 || (tab === "order" && !windowName)}
+            onClick={exportCsv}
+          >
+            <img className="logs-csv-icon" src={csvIcon} alt="" />
+            {exporting ? t("logs.exporting") : t("logs.export")}
+          </button>
+        </div>
 
         {error ? <p className="login-error show">{error}</p> : null}
 
@@ -144,34 +178,24 @@ export function Logs() {
               <thead>
                 <tr>
                   <th>{t("logs.col.created")}</th>
-                  <th>{t("logs.col.order")}</th>
-                  <th>{t("logs.col.seq")}</th>
+                  <th>{t("logs.col.window")}</th>
+                  <th>{t("logs.col.windowName")}</th>
+                  <th>{t("field.amr")}</th>
                   <th>{t("logs.col.kind")}</th>
-                  <th>{t("logs.col.name")}</th>
-                  <th>{t("logs.col.status")}</th>
-                  <th>{t("logs.col.started")}</th>
-                  <th>{t("logs.col.completed")}</th>
                   <th>{t("logs.col.source")}</th>
+                  <th>{t("logs.col.message")}</th>
                 </tr>
               </thead>
               <tbody>
                 {items.map((row) => (
                   <tr key={row.id}>
                     <td>{formatStamp(row.createdAt)}</td>
-                    <td>{row.orderId || "—"}</td>
-                    <td>{row.seq || "—"}</td>
+                    <td>{row.windowKey || "—"}</td>
+                    <td>{row.windowName || "—"}</td>
+                    <td>{row.amrId || "—"}</td>
                     <td>{row.kind || "—"}</td>
-                    <td>{row.name || "—"}</td>
-                    <td>
-                      <span className={"logs-status " + statusClass(row.status)}>
-                        {t(`logs.status.${row.status}`) === `logs.status.${row.status}`
-                          ? row.status || "—"
-                          : t(`logs.status.${row.status}`)}
-                      </span>
-                    </td>
-                    <td>{formatStamp(row.startedAt)}</td>
-                    <td>{formatStamp(row.completedAt)}</td>
                     <td>{row.source || "—"}</td>
+                    <td className="logs-message">{row.message || "—"}</td>
                   </tr>
                 ))}
               </tbody>
