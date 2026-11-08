@@ -510,23 +510,31 @@ function HideNodePicker({ widgets, settings, onChange, t, picking = false, onTog
   const [side, setSide] = useState("on");
   const [query, setQuery] = useState("");
   const lists = hideIdLists(settings);
+  const [sortBy, setSortBy] = useState(() => (hideIdLists(settings).on.length ? "selected" : "name"));
   const selected = new Set(side === "off" ? lists.off : lists.on);
   const options = (widgets || [])
     .filter((item) => item.id !== settings.id)
-    .map((item) => ({ value: item.id, label: nodeOptionLabel(item, t) }))
-    .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: "base" }));
+    .map((item) => ({ value: item.id, label: nodeOptionLabel(item, t) }));
+  const querying = Boolean(String(query || "").trim());
   const shown = options
     .map((item) => ({ item, rank: rankNode(item.label, query) }))
     .filter((row) => row.rank >= 0)
     .sort((a, b) => {
-      if (!String(query || "").trim()) return a.item.label.localeCompare(b.item.label, undefined, { numeric: true, sensitivity: "base" });
-      return a.rank - b.rank || a.item.label.localeCompare(b.item.label, undefined, { numeric: true, sensitivity: "base" });
+      if (querying && a.rank !== b.rank) return a.rank - b.rank;
+      if (!querying && sortBy === "selected") {
+        const aOn = selected.has(a.item.value) ? 0 : 1;
+        const bOn = selected.has(b.item.value) ? 0 : 1;
+        if (aOn !== bOn) return aOn - bOn;
+      }
+      return a.item.label.localeCompare(b.item.label, undefined, { numeric: true, sensitivity: "base" });
     })
     .map((row) => row.item);
 
   function choose(nextSide) {
     setSide(nextSide);
     setQuery("");
+    const count = (nextSide === "off" ? lists.off : lists.on).length;
+    setSortBy(count ? "selected" : "name");
     if (picking) onPickSide?.(nextSide);
   }
 
@@ -563,7 +571,30 @@ function HideNodePicker({ widgets, settings, onChange, t, picking = false, onTog
         </button>
       </div>
       <label className="mon-prop">
-        <span>{t("mon.pickNodes")}</span>
+        <span className="mon-hide-sort-row">
+          <span>{t("mon.pickNodes")}</span>
+          <span className="mon-hide-sort" role="group" aria-label={t("mon.hideSort")}>
+            <span className="mon-hide-sort-label">{t("mon.hideSort")}</span>
+            <span className="mon-hide-sort-pills">
+            <button
+              type="button"
+              className={sortBy === "name" ? " is-on" : ""}
+              aria-pressed={sortBy === "name"}
+              onClick={() => setSortBy("name")}
+            >
+              {t("mon.hideSortName")}
+            </button>
+            <button
+              type="button"
+              className={sortBy === "selected" ? " is-on" : ""}
+              aria-pressed={sortBy === "selected"}
+              onClick={() => setSortBy("selected")}
+            >
+              {t("mon.hideSortSelected")}
+            </button>
+            </span>
+          </span>
+        </span>
         <input
           value={query}
           onChange={(event) => setQuery(event.target.value)}

@@ -21,6 +21,8 @@ export function FilterSelect({
   emptyLabel = "",
   allowEmpty = false,
   clearable = false,
+  multiple = false,
+  searchable = true,
   disabled = false,
   className = "",
   menuClassName = "",
@@ -32,8 +34,9 @@ export function FilterSelect({
   const inputRef = useRef(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  const [active, setActive] = useState(-1);
   const [box, setBox] = useState(null);
+  const openUpRef = useRef(false);
 
   const items = useMemo(() => {
     const list = options
@@ -43,8 +46,15 @@ export function FilterSelect({
     return list;
   }, [options, allowEmpty, emptyLabel, placeholder]);
 
-  const current = String(value ?? "");
-  const currentLabel = items.find((item) => item.value === current)?.label || (current ? current : "");
+  const selectedValues = multiple
+    ? (Array.isArray(value) ? value.map((item) => String(item)).filter(Boolean) : [])
+    : [];
+  const selectedSet = new Set(selectedValues);
+  const current = multiple ? "" : String(value ?? "");
+  const currentLabel = multiple
+    ? items.filter((item) => selectedSet.has(item.value)).map((item) => item.label).join(", ")
+    : items.find((item) => item.value === current)?.label || (current ? current : "");
+  const hasValue = multiple ? selectedValues.length > 0 : Boolean(current);
 
   const shown = useMemo(() => {
     return items
@@ -61,10 +71,15 @@ export function FilterSelect({
     const rect = rootRef.current?.getBoundingClientRect();
     if (!rect) return;
     const spaceBelow = window.innerHeight - rect.bottom;
-    const openUp = spaceBelow < 220 && rect.top > spaceBelow;
+    const spaceAbove = rect.top;
+    let openUp = openUpRef.current;
+    if (!open) openUp = spaceBelow < 220 && spaceAbove > spaceBelow;
+    else if (openUp && spaceBelow > 260) openUp = false;
+    else if (!openUp && spaceBelow < 160 && spaceAbove > spaceBelow) openUp = true;
+    openUpRef.current = openUp;
     setBox({
-      left: Math.max(8, rect.left),
-      width: Math.max(160, rect.width),
+      left: rect.left,
+      width: rect.width,
       top: openUp ? undefined : rect.bottom + 4,
       bottom: openUp ? window.innerHeight - rect.top + 4 : undefined,
     });
@@ -72,8 +87,12 @@ export function FilterSelect({
 
   function openMenu() {
     if (disabled) return;
+    if (open) {
+      closeMenu();
+      return;
+    }
     setQuery("");
-    setActive(0);
+    setActive(-1);
     setOpen(true);
     place();
   }
@@ -83,20 +102,33 @@ export function FilterSelect({
     setQuery("");
   }
 
-  function pick(next) {
+  function commit(next) {
+    if (multiple) {
+      const nextValues = selectedSet.has(next)
+        ? selectedValues.filter((item) => item !== next)
+        : [...selectedValues, next];
+      onChange?.(nextValues);
+      return;
+    }
     onChange?.(next);
     closeMenu();
   }
 
+  function clearValue() {
+    onChange?.(multiple ? [] : "");
+  }
+
   useEffect(() => {
     if (!open) return undefined;
-    inputRef.current?.focus();
+    if (searchable) inputRef.current?.focus();
     function onDoc(event) {
       if (rootRef.current?.contains(event.target)) return;
       if (menuRef.current?.contains(event.target)) return;
       closeMenu();
     }
-    function onMove() {
+    function onMove(event) {
+      const target = event?.target;
+      if (target instanceof Node && menuRef.current?.contains(target)) return;
       place();
     }
     document.addEventListener("mousedown", onDoc);
@@ -107,17 +139,22 @@ export function FilterSelect({
       window.removeEventListener("resize", onMove);
       window.removeEventListener("scroll", onMove, true);
     };
-  }, [open]);
+  }, [open, searchable]);
 
   useEffect(() => {
-    setActive(0);
+    setActive(String(query || "").trim() ? 0 : -1);
   }, [query]);
 
   useEffect(() => {
-    if (!open) return;
-    const node = menuRef.current?.querySelector(".filter-select-option.is-active");
-    node?.scrollIntoView?.({ block: "nearest" });
-  }, [active, open, shown.length]);
+    if (!open || active < 0) return;
+    const menu = menuRef.current;
+    const node = menu?.querySelector(".filter-select-option.is-active");
+    if (!menu || !node) return;
+    const top = node.offsetTop;
+    const bottom = top + node.offsetHeight;
+    if (top < menu.scrollTop) menu.scrollTop = top;
+    else if (bottom > menu.scrollTop + menu.clientHeight) menu.scrollTop = bottom - menu.clientHeight;
+  }, [active, open]);
 
   function onKeyDown(event) {
     if (event.key === "Escape") {
@@ -132,14 +169,25 @@ export function FilterSelect({
     }
     if (event.key === "ArrowUp") {
       event.preventDefault();
-      setActive((index) => Math.max(0, index - 1));
+      setActive((index) => (shown.length ? (index <= 0 ? shown.length - 1 : index - 1) : -1));
       return;
     }
-    if (event.key === "Enter") {
+    if (event.key === "Enter" || (!searchable && event.key === " ")) {
       event.preventDefault();
-      const row = shown[active] || shown[0];
-      if (row) pick(row.value);
+      const row = shown[active];
+      if (row) commit(row.value);
     }
+  }
+
+  function onButtonKeyDown(event) {
+    if (!open) {
+      if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openMenu();
+      }
+      return;
+    }
+    if (!searchable) onKeyDown(event);
   }
 
   return (
@@ -149,7 +197,7 @@ export function FilterSelect({
       onPointerDown={(event) => event.stopPropagation()}
       onMouseDown={(event) => event.stopPropagation()}
     >
-      {open ? (
+      {open && searchable ? (
         <input
           ref={inputRef}
           className="filter-select-input"
@@ -160,17 +208,18 @@ export function FilterSelect({
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={onKeyDown}
         />
-      ) : clearable && current ? (
+      ) : clearable && hasValue ? (
         <div className="filter-select-face">
           <button
             type="button"
             className="filter-select-btn has-clear"
             disabled={disabled}
             aria-haspopup="listbox"
-            aria-expanded="false"
+            aria-expanded={open}
             onClick={openMenu}
+            onKeyDown={onButtonKeyDown}
           >
-            <span>{currentLabel || placeholder || emptyLabel}</span>
+            <span title={currentLabel}>{currentLabel || placeholder || emptyLabel}</span>
           </button>
           <button
             className="filter-select-clear"
@@ -179,7 +228,7 @@ export function FilterSelect({
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
               event.stopPropagation();
-              onChange?.("");
+              clearValue();
             }}
           >
             <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -193,10 +242,11 @@ export function FilterSelect({
           className={"filter-select-btn" + (currentLabel ? "" : " is-placeholder")}
           disabled={disabled}
           aria-haspopup="listbox"
-          aria-expanded="false"
+          aria-expanded={open}
           onClick={openMenu}
+          onKeyDown={onButtonKeyDown}
         >
-          <span>{currentLabel || placeholder || emptyLabel}</span>
+          <span title={currentLabel}>{currentLabel || placeholder || emptyLabel}</span>
           <span className="filter-select-caret" aria-hidden="true" />
         </button>
       )}
@@ -207,6 +257,7 @@ export function FilterSelect({
               id={listId}
               className={"filter-select-menu" + (menuClassName ? ` ${menuClassName}` : "")}
               role="listbox"
+              aria-multiselectable={multiple || undefined}
               style={{
                 left: box.left,
                 width: box.width,
@@ -220,16 +271,25 @@ export function FilterSelect({
                     key={`${item.value}-${index}`}
                     type="button"
                     role="option"
-                    aria-selected={item.value === current}
+                    aria-selected={multiple ? selectedSet.has(item.value) : item.value === current}
                     className={
                       "filter-select-option" +
+                      (multiple ? " is-check" : "") +
                       (index === active ? " is-active" : "") +
-                      (item.value === current ? " is-current" : "")
+                      ((multiple ? selectedSet.has(item.value) : item.value === current) ? " is-current" : "")
                     }
-                    onMouseEnter={() => setActive(index)}
                     onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => pick(item.value)}
+                    onClick={() => commit(item.value)}
                   >
+                    {multiple ? (
+                      <span className="filter-select-mark" aria-hidden="true">
+                        {selectedSet.has(item.value) ? (
+                          <svg viewBox="0 0 16 16">
+                            <path d="M3.5 8.5l3 3 6-6.5" />
+                          </svg>
+                        ) : null}
+                      </span>
+                    ) : null}
                     {item.label}
                   </button>
                 ))

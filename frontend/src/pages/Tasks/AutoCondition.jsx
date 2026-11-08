@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import backIcon from "@/assets/icons/arrow-left.svg";
 import saveIcon from "@/assets/icons/save.svg";
 import { ToolbarIcon } from "@/components/ToolbarIcon.jsx";
 import { listTasks } from "@/services/taskService.js";
@@ -70,6 +71,21 @@ export function AutoCondition() {
     refreshButtons();
   }
 
+  async function closeCanvas() {
+    if (monitorRunning || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await load();
+      setLocked(true);
+      setCanvasWindow(0);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function save() {
     if (monitorRunning || locked || busy) return;
     setBusy(true);
@@ -122,10 +138,16 @@ export function AutoCondition() {
             onError={(message) => setError(message)}
           />
           {locked ? null : (
-            <button className="btn btn-primary toolbar-icon-btn is-badge" type="button" disabled={busy} onClick={save}>
-              <ToolbarIcon src={saveIcon} />
-              {busy ? t("common.saving") : t("common.save")}
-            </button>
+            <>
+              <button className="btn btn-ghost toolbar-icon-btn" type="button" disabled={busy} onClick={closeCanvas}>
+                <ToolbarIcon src={backIcon} />
+                {t("common.back")}
+              </button>
+              <button className="btn btn-primary toolbar-icon-btn is-badge" type="button" disabled={busy} onClick={save}>
+                <ToolbarIcon src={saveIcon} />
+                {busy ? t("common.saving") : t("common.save")}
+              </button>
+            </>
           )}
         </div>
       </div>

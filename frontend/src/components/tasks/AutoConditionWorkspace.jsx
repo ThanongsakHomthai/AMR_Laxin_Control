@@ -58,6 +58,37 @@ function batterySummary(node) {
   return `Battery · ${batteryStatus(node)}`;
 }
 
+function conditionKind(group) {
+  const node = (group?.nodes || []).find(isConditionNode);
+  if (isBatteryNode(node)) return "battery";
+  if (node?.triggerType === "io") return "io";
+  if (node?.triggerType === "button") return "button";
+  return "";
+}
+
+function taskNamesInGroup(group, taskMap, missingLabel) {
+  const names = [];
+  for (const node of group?.nodes || []) {
+    if (node?.kind !== "task") continue;
+    names.push(taskMap.get(node.taskId)?.name || missingLabel);
+  }
+  return names;
+}
+
+function windowHaystack(group, taskMap) {
+  const bits = [`window${group.windowNo}`, String(group.windowNo || "")];
+  for (const node of group.nodes || []) {
+    if (isTriggerNode(node)) {
+      bits.push("trigger", node.triggerType || "", node.button?.name || "", node.io?.deviceName || "", node.io?.deviceId || "");
+    } else if (isBatteryNode(node)) {
+      bits.push("battery", batteryStatus(node) ? "true" : "false");
+    } else {
+      bits.push(taskMap.get(node.taskId)?.name || "");
+    }
+  }
+  return bits.join(" ").toLowerCase();
+}
+
 function isIoTriggerReady(io = {}) {
   const deviceId = String(io.deviceId || "").trim();
   if (!deviceId) return false;
@@ -484,6 +515,10 @@ export function AutoConditionWorkspace({
 }) {
   const { t } = usePrefs();
   const [lockedPage, setLockedPage] = useState(1);
+  const [windowQuery, setWindowQuery] = useState("");
+  const [readyFilter, setReadyFilter] = useState("all");
+  const [kindFilter, setKindFilter] = useState([]);
+  const [taskFilter, setTaskFilter] = useState([]);
   const [activeDrop, setActiveDrop] = useState("");
   const [dragging, setDragging] = useState(false);
   const [dragKind, setDragKind] = useState("");
@@ -735,7 +770,28 @@ export function AutoConditionWorkspace({
     .sort((a, b) => (Number(a.windowNo) || 0) - (Number(b.windowNo) || 0));
   const readyCount = filledGroups.filter((group) => isAutoWindowReady(group, taskMap)).length;
   const failCount = filledGroups.length - readyCount;
-  const lockedPageCount = pageCountForLength(filledGroups.length, AUTO_LOCKED_PAGE_SIZE);
+  const missingTaskLabel = t("auto.taskDeleted");
+  const taskOptions = [];
+  const seenTaskNames = new Set();
+  for (const group of filledGroups) {
+    for (const name of taskNamesInGroup(group, taskMap, missingTaskLabel)) {
+      if (!name || seenTaskNames.has(name)) continue;
+      seenTaskNames.add(name);
+      taskOptions.push({ value: name, label: name });
+    }
+  }
+  taskOptions.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: "base" }));
+  const queryText = windowQuery.trim().toLowerCase();
+  const visibleGroups = filledGroups.filter((group) => {
+    if (queryText && !windowHaystack(group, taskMap).includes(queryText)) return false;
+    const ready = isAutoWindowReady(group, taskMap);
+    if (readyFilter === "pass" && !ready) return false;
+    if (readyFilter === "fail" && ready) return false;
+    if (kindFilter.length && !kindFilter.includes(conditionKind(group))) return false;
+    if (taskFilter.length && !taskNamesInGroup(group, taskMap, missingTaskLabel).some((name) => taskFilter.includes(name))) return false;
+    return true;
+  });
+  const lockedPageCount = pageCountForLength(visibleGroups.length, AUTO_LOCKED_PAGE_SIZE);
 
   useEffect(() => {
     setLockedPage((page) => Math.min(page, lockedPageCount));
@@ -827,10 +883,109 @@ export function AutoConditionWorkspace({
   if (locked) {
     const safeLockedPage = clampPage(lockedPage, lockedPageCount);
     const pageStart = (safeLockedPage - 1) * AUTO_LOCKED_PAGE_SIZE;
-    const pageGroups = filledGroups.slice(pageStart, pageStart + AUTO_LOCKED_PAGE_SIZE);
+    const pageGroups = visibleGroups.slice(pageStart, pageStart + AUTO_LOCKED_PAGE_SIZE);
     return (
       <div className="blocks-layout is-locked-auto auto-locked-layout">
         <div className="auto-locked-view">
+          <div className="task-filter-bar">
+            <label className="task-search">
+              <div className="task-search-box">
+                <span className="task-search-icon" aria-hidden="true">
+                  <svg viewBox="0 0 16 16">
+                    <circle cx="7" cy="7" r="4.25" />
+                    <path d="M10.2 10.2L13.5 13.5" />
+                  </svg>
+                </span>
+                <input
+                  type="search"
+                  value={windowQuery}
+                  placeholder={t("auto.searchPh")}
+                  aria-label={t("auto.search")}
+                  onChange={(event) => {
+                    setWindowQuery(event.target.value);
+                    setLockedPage(1);
+                  }}
+                />
+                {windowQuery ? (
+                  <button
+                    className="task-search-clear"
+                    type="button"
+                    aria-label={t("common.clear")}
+                    onClick={() => {
+                      setWindowQuery("");
+                      setLockedPage(1);
+                    }}
+                  >
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M4 4l8 8M12 4l-8 8" />
+                    </svg>
+                  </button>
+                ) : null}
+              </div>
+            </label>
+            <div className="task-filter-group">
+              <FilterSelect
+                searchable={false}
+                value={readyFilter === "all" ? "" : readyFilter}
+                clearable
+                placeholder={t("semi.colStatus")}
+                options={[
+                  { value: "pass", label: t("auto.readyPass") },
+                  { value: "fail", label: t("auto.readyFail") },
+                ]}
+                onChange={(value) => {
+                  setReadyFilter(value || "all");
+                  setLockedPage(1);
+                }}
+              />
+            </div>
+            <div className="task-filter-group">
+              <FilterSelect
+                multiple
+                searchable={false}
+                clearable
+                value={kindFilter}
+                placeholder={t("auto.filterKind")}
+                options={[
+                  { value: "io", label: t("auto.filterIo") },
+                  { value: "button", label: t("auto.filterButton") },
+                  { value: "battery", label: t("auto.filterBattery") },
+                ]}
+                onChange={(value) => {
+                  setKindFilter(Array.isArray(value) ? value : []);
+                  setLockedPage(1);
+                }}
+              />
+            </div>
+            <div className="task-filter-group is-wide">
+              <FilterSelect
+                multiple
+                searchable={false}
+                clearable
+                value={taskFilter}
+                placeholder={t("auto.filterTask")}
+                options={taskOptions}
+                onChange={(value) => {
+                  setTaskFilter(Array.isArray(value) ? value : []);
+                  setLockedPage(1);
+                }}
+              />
+            </div>
+            <button
+              className="btn btn-ghost task-filter-clear"
+              type="button"
+              disabled={!windowQuery.trim() && readyFilter === "all" && !kindFilter.length && !taskFilter.length}
+              onClick={() => {
+                setWindowQuery("");
+                setReadyFilter("all");
+                setKindFilter([]);
+                setTaskFilter([]);
+                setLockedPage(1);
+              }}
+            >
+              {t("common.clearAll")}
+            </button>
+          </div>
           <div className="auto-locked-groups">
             {pageGroups.length ? (
               pageGroups.map((group) => {
@@ -844,6 +999,17 @@ export function AutoConditionWorkspace({
                   >
                     <div className="auto-locked-window-head">
                       <h3>window{group.windowNo}</h3>
+                      <div
+                        className="auto-locked-window-status"
+                        aria-label={windowReady ? t("auto.windowReady") : t("auto.windowIncomplete")}
+                      >
+                        <span
+                          className={"auto-locked-window-icon" + (windowReady ? " is-ok" : " is-bad")}
+                          aria-hidden="true"
+                        >
+                          {windowReady ? "✓" : "✗"}
+                        </span>
+                      </div>
                     </div>
                     <ul className="auto-locked-window-list">
                       {group.nodes.map((node) => (
@@ -856,22 +1022,13 @@ export function AutoConditionWorkspace({
                         </li>
                       ))}
                     </ul>
-                    <div
-                      className="auto-locked-window-status"
-                      aria-label={windowReady ? t("auto.windowReady") : t("auto.windowIncomplete")}
-                    >
-                      <span
-                        className={"auto-locked-window-icon" + (windowReady ? " is-ok" : " is-bad")}
-                        aria-hidden="true"
-                      >
-                        {windowReady ? "✓" : "✗"}
-                      </span>
-                    </div>
                   </article>
                 );
               })
             ) : (
-              <p className="section-help auto-locked-empty">{t("auto.noFilled")}</p>
+              <p className="section-help auto-locked-empty">
+                {filledGroups.length ? t("auto.emptyFilter") : t("auto.noFilled")}
+              </p>
             )}
           </div>
           {lockedPageCount > 1 ? (

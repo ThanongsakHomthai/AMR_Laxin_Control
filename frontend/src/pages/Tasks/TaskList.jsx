@@ -509,8 +509,13 @@ export function TaskList() {
       </div>
       <div className="task-filter-bar">
         <label className="task-search">
-          <span>{t("semi.search")}</span>
           <div className="task-search-box">
+            <span className="task-search-icon" aria-hidden="true">
+              <svg viewBox="0 0 16 16">
+                <circle cx="7" cy="7" r="4.25" />
+                <path d="M10.2 10.2L13.5 13.5" />
+              </svg>
+            </span>
             <input
               type="search"
               value={query}
@@ -530,14 +535,12 @@ export function TaskList() {
             ) : null}
           </div>
         </label>
-        <label className="task-filter-group">
-          <span>{t("semi.colStatus")}</span>
+        <div className="task-filter-group">
           <FilterSelect
+            searchable={false}
             value={runFilter === "all" ? "" : runFilter}
-            allowEmpty
             clearable
-            placeholder={t("semi.filterAll")}
-            emptyLabel={t("semi.filterAll")}
+            placeholder={t("semi.colStatus")}
             options={[
               { value: "running", label: t("semi.statusRunning") },
               { value: "idle", label: t("semi.statusIdle") },
@@ -547,15 +550,13 @@ export function TaskList() {
               setTaskPage(1);
             }}
           />
-        </label>
-        <label className="task-filter-group">
-          <span>{t("semi.cardMark")}</span>
+        </div>
+        <div className="task-filter-group">
           <FilterSelect
+            searchable={false}
             value={markFilter === "all" ? "" : markFilter}
-            allowEmpty
             clearable
-            placeholder={t("semi.filterAll")}
-            emptyLabel={t("semi.filterAll")}
+            placeholder={t("semi.cardMark")}
             options={[
               { value: "on", label: t("semi.markOn") },
               { value: "off", label: t("semi.markOff") },
@@ -565,7 +566,20 @@ export function TaskList() {
               setTaskPage(1);
             }}
           />
-        </label>
+        </div>
+        <button
+          className="btn btn-ghost task-filter-clear"
+          type="button"
+          disabled={!filtering}
+          onClick={() => {
+            setQuery("");
+            setRunFilter("all");
+            setMarkFilter("all");
+            setTaskPage(1);
+          }}
+        >
+          {t("common.clearAll")}
+        </button>
       </div>
       {error ? (
         <p className="login-error show" style={{ margin: "0 20px 8px" }}>
