@@ -166,75 +166,94 @@ body,
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 4px;
+  gap: 8px;
   margin-top: 8px;
   flex-shrink: 0;
 }
 
-.task-swatch {
+.task-paint {
   position: relative;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  border: 1px dashed var(--line-strong);
-  overflow: hidden;
   display: inline-flex;
-  cursor: pointer;
-  background: var(--bg);
 }
 
-.task-swatch.is-ink {
-  border-radius: 6px;
-}
-
-.task-swatch.is-set {
-  border-style: solid;
-}
-
-.task-swatch input {
-  width: 28px;
-  height: 28px;
-  margin: -3px;
+.task-paint-btn {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-}
-
-.task-swatch:not(.is-set)::after {
-  content: "";
-  position: absolute;
-  inset: 4px;
-  border-radius: inherit;
-  background: linear-gradient(135deg, transparent 46%, var(--muted) 46% 54%, transparent 54%);
-  pointer-events: none;
-}
-
-.task-swatch-clear,
-.task-mark-btn {
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border-radius: 50%;
   border: 1px solid var(--line);
+  border-radius: 8px;
   background: var(--bg);
   color: var(--muted);
-  font-size: 14px;
-  line-height: 1;
   cursor: pointer;
 }
 
-.task-swatch-clear {
+.task-paint.is-set .task-paint-btn {
+  border-color: currentColor;
+}
+
+.task-paint-btn .toolbar-icon {
   width: 16px;
   height: 16px;
-  font-size: 12px;
+}
+
+.task-paint-btn svg,
+.task-paint-clear svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.task-paint-btn input[type="color"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.task-paint-clear {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  z-index: 1;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.task-paint-clear svg {
+  width: 10px;
+  height: 10px;
 }
 
 .task-mark-btn.is-on {
-  color: #042f2e;
-  background: #f5c542;
+  color: #f5c542;
+  background: rgba(245, 197, 66, 0.16);
   border-color: #f5c542;
-  box-shadow: 0 0 12px rgba(245, 197, 66, 0.55);
+}
+
+.task-mark-btn.is-on svg {
+  fill: currentColor;
 }
 
 .task-card.is-marked {
@@ -272,6 +291,308 @@ body,
 
 .task-card-top h3 {
   margin: 0;
+}
+
+.task-card-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.task-card-title .task-name,
+.task-card-title .task-name-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.task-view {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.task-view:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.task-view:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.task-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  padding: 0 20px 12px;
+}
+
+.task-search,
+.task-filter-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.task-search {
+  width: 240px;
+}
+
+.task-filter-group {
+  width: 180px;
+}
+
+.task-search-box {
+  position: relative;
+}
+
+.task-search-box input {
+  width: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 8px 32px 8px 10px;
+  font: inherit;
+  font-weight: 450;
+}
+
+.task-search-box input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.task-search-box input[type="search"]::-webkit-search-cancel-button,
+.task-search-box input[type="search"]::-webkit-search-decoration {
+  display: none;
+}
+
+.task-search-clear {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+
+.task-search-clear svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.task-view-toggle {
+  display: inline-flex;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.task-view-toggle button {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  padding: 7px 12px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.task-view-toggle button.is-on {
+  background: var(--accent);
+  color: #06241f;
+}
+
+.task-empty {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 28px 8px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.task-table-wrap {
+  flex: 1;
+  min-height: 0;
+  margin: 0 20px 12px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated, var(--surface));
+}
+
+.task-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.task-table th,
+.task-table td {
+  padding: 8px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.task-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.task-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.task-sort-icon {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--muted);
+}
+
+.task-sort.is-on .task-sort-icon {
+  color: var(--accent);
+}
+
+.task-table tbody tr {
+  cursor: pointer;
+}
+
+.task-table tbody tr:hover,
+.task-table tbody tr.is-selected {
+  background: var(--accent-dim);
+}
+
+.task-table tbody tr.is-running td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.task-table-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 320px;
+  font-weight: 650;
+}
+
+.task-table-name strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.task-color-dot {
+  width: 10px;
+  height: 10px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: transparent;
+}
+
+.task-color-dot.is-set {
+  border-color: transparent;
+}
+
+.task-table th.is-end,
+.task-table td.is-end {
+  text-align: right;
+}
+
+.task-table-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.task-table-actions .btn {
+  height: 32px;
+  padding: 0 12px;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.task-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.task-badge.is-run {
+  background: rgba(94, 234, 212, 0.16);
+  color: var(--accent);
+}
+
+.task-badge.is-idle,
+.task-badge.is-off {
+  background: rgba(125, 138, 160, 0.18);
+  color: var(--muted);
+}
+
+.task-badge.is-mark {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fbbf24;
 }
 
 .task-name {
@@ -412,12 +733,21 @@ body,
   }
 
   .task-card:not(.add) .task-card-top {
+    align-items: center;
     justify-content: center;
     width: 100%;
   }
 
+  .task-card:not(.add) .task-card-title {
+    flex: 0 1 auto;
+    max-width: 100%;
+    justify-content: center;
+  }
+
   .task-card:not(.add) .task-name {
-    width: 100%;
+    flex: 0 1 auto;
+    width: auto;
+    max-width: 100%;
     font-size: clamp(22px, 13cqi, 40px);
     font-weight: 750;
     line-height: 1.15;
@@ -428,6 +758,7 @@ body,
   .task-card:not(.add) .meta,
   .task-card:not(.add) .task-card-actions,
   .task-card:not(.add) .task-card-paint,
+  .task-card:not(.add) .task-view,
   .task-card:not(.add) .run-badge,
   .task-card:not(.add) .task-recent-badge {
     display: none;
@@ -449,9 +780,16 @@ body,
     justify-content: space-between;
   }
 
+  .task-card:not(.add):hover .task-card-title,
+  .task-card:not(.add):focus-within .task-card-title {
+    flex: 1;
+    justify-content: flex-start;
+  }
+
   .task-card:not(.add):hover .task-name,
   .task-card:not(.add):focus-within .task-name {
     width: auto;
+    max-width: none;
     flex: 1;
     min-width: 0;
     font-size: 15px;
@@ -476,7 +814,9 @@ body,
   .task-card:not(.add):hover .run-badge,
   .task-card:not(.add):focus-within .run-badge,
   .task-card:not(.add):hover .task-recent-badge,
-  .task-card:not(.add):focus-within .task-recent-badge {
+  .task-card:not(.add):focus-within .task-recent-badge,
+  .task-card:not(.add):hover .task-view,
+  .task-card:not(.add):focus-within .task-view {
     display: inline-flex;
   }
 }
@@ -6521,6 +6861,41 @@ html[data-theme="light"] .mon-shape-head {
 
 .filter-select-input {
   cursor: text;
+}
+
+.filter-select-face {
+  position: relative;
+}
+
+.filter-select-btn.has-clear {
+  padding-right: 36px;
+}
+
+.filter-select-clear {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+
+.filter-select-clear svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
 }
 
 .filter-select-caret {

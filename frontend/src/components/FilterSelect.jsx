@@ -20,6 +20,7 @@ export function FilterSelect({
   placeholder = "",
   emptyLabel = "",
   allowEmpty = false,
+  clearable = false,
   disabled = false,
   className = "",
   menuClassName = "",
@@ -159,6 +160,33 @@ export function FilterSelect({
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={onKeyDown}
         />
+      ) : clearable && current ? (
+        <div className="filter-select-face">
+          <button
+            type="button"
+            className="filter-select-btn has-clear"
+            disabled={disabled}
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            onClick={openMenu}
+          >
+            <span>{currentLabel || placeholder || emptyLabel}</span>
+          </button>
+          <button
+            className="filter-select-clear"
+            type="button"
+            aria-label={t("common.clear")}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={(event) => {
+              event.stopPropagation();
+              onChange?.("");
+            }}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M4 4l8 8M12 4l-8 8" />
+            </svg>
+          </button>
+        </div>
       ) : (
         <button
           type="button"
