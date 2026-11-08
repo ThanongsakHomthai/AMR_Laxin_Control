@@ -374,7 +374,7 @@ export function TaskList() {
   }
 
   return (
-    <section className={"page-view" + (monitorRunning ? " page-view--run-locked" : "")}>
+    <section className={"page-view task-list-page" + (monitorRunning ? " page-view--run-locked" : "")}>
       <div className="view-toolbar">
         <div>
           <h1>{t("nav.semi")}</h1>

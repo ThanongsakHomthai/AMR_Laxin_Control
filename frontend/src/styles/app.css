@@ -6588,6 +6588,50 @@ html[data-theme="light"] .filter-select-option:hover {
   background: rgba(77, 85, 243, 0.1);
 }
 
+@media (min-width: 700px) and (max-width: 1279px) and (hover: none) and (pointer: coarse) {
+  .task-list-page .task-grid-shell {
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .task-list-page .task-grid {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .task-list-page .iot-pager {
+    position: relative;
+    z-index: 2;
+    flex: 0 0 auto;
+    margin-top: 0;
+    padding-top: 10px;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+    background: linear-gradient(to bottom, transparent, var(--bg) 26%);
+  }
+
+  .task-list-page .task-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-auto-rows: minmax(164px, auto);
+    padding: 14px;
+    gap: 12px;
+  }
+
+  .task-list-page .task-card {
+    padding: 12px;
+  }
+
+  .task-list-page .task-card-actions {
+    justify-content: stretch;
+  }
+
+  .task-list-page .task-card-actions .btn {
+    flex: 1 1 0;
+    min-height: 36px;
+    padding-inline: 8px;
+  }
+}
+
 @media (max-width: 1023px) {
   .task-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -6635,6 +6679,12 @@ html[data-theme="light"] .filter-select-option:hover {
 
   .mon-settings-dialog {
     width: min(520px, calc(100vw - 28px));
+  }
+}
+
+@media (min-width: 700px) and (max-width: 899px) and (hover: none) and (pointer: coarse) {
+  .task-list-page .task-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
@@ -6692,5 +6742,11 @@ html[data-theme="light"] .filter-select-option:hover {
 
   .logs-body {
     padding: 10px 12px 12px;
+  }
+}
+
+@media (min-width: 700px) and (max-width: 767px) and (hover: none) and (pointer: coarse) {
+  .task-list-page .task-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }

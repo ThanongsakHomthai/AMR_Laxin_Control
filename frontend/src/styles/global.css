@@ -2463,6 +2463,7 @@ html[data-theme="light"] .app-shell::after {
     grid-row: 2;
     padding: 4px 12px 8px;
   }
+
 }
 
 @media (max-width: 1023px) {
@@ -2956,4 +2957,70 @@ html:not([data-show-hints="1"]) .nav-btn {
 html:not([data-show-hints="1"]) .toolbox-item {
   padding-top: 10px;
   padding-bottom: 10px;
+}
+
+/* The compact iPad navigation is a footer: keep a single active indicator on its icon. */
+@media (min-width: 700px) and (max-width: 1279px) and (hover: none) and (pointer: coarse) {
+  .app-nav .nav-btn.active,
+  html[data-theme="light"] .app-nav .nav-btn.active {
+    background: transparent;
+  }
+
+  .app-nav .nav-btn {
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* iPad-only compact chrome: desktop sizing stays untouched, even in a narrow window. */
+@media (min-width: 700px) and (max-width: 1279px) and (hover: none) and (pointer: coarse) {
+  :root {
+    --header-h: 96px;
+  }
+
+  .app-shell {
+    height: 100svh;
+    max-height: 100svh;
+  }
+
+  .app-header {
+    padding-block: 6px;
+  }
+
+  .header-brand .app-logo-wrap,
+  .header-brand .app-logo-wrap.is-home,
+  .header-brand .app-logo-art,
+  .header-brand .app-logo-wrap.is-home .app-logo-art,
+  .header-brand .app-logo {
+    height: 76px;
+  }
+
+  .header-title {
+    font-size: 18px;
+  }
+
+  .app-nav {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    min-height: 56px;
+    padding-top: 4px;
+    padding-bottom: calc(4px + env(safe-area-inset-bottom));
+    border-radius: 16px 16px 0 0;
+    z-index: 20;
+  }
+
+  .app-nav .nav-btn {
+    padding: 3px 7px;
+  }
+
+  .app-nav .nav-icon {
+    width: 24px;
+    height: 24px;
+    padding: 7px;
+  }
+
+  .app-main {
+    padding-bottom: calc(64px + env(safe-area-inset-bottom));
+  }
 }
