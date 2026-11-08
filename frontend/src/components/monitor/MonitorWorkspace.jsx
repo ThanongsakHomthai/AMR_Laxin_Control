@@ -1410,6 +1410,26 @@ function amrIdsFromRows(rows) {
   return [...new Set((Array.isArray(rows) ? rows : []).map((row) => String(row.amrId || "").trim()).filter(Boolean))];
 }
 
+function amrLampMarks(widgets, running, ioStatus, windows, programs, amrs, conWindowRows) {
+  const marks = new Map();
+  if (!running) return marks;
+  for (const lamp of widgets || []) {
+    if (!isLampWindowBind(lamp)) continue;
+    const id = String(lamp.amrId || "").trim();
+    if (!id) continue;
+    const on = lampIsOn(lamp, ioStatus, windows, programs, amrs, conWindowRows);
+    if (on || marks.get(id) === "on") marks.set(id, "on");
+    else if (!marks.has(id)) marks.set(id, "off");
+  }
+  return marks;
+}
+
+function amrBadgeNumber(amr) {
+  const id = String(amr?.id || "").trim();
+  const match = id.match(/(\d+)\s*$/);
+  return match ? String(Number(match[1])) : id || "—";
+}
+
 function lampOnFromAmrStatus(widget, conWindowRows = []) {
   const amrId = String(widget?.amrId || "").trim();
   if (!amrId) return false;
@@ -2234,20 +2254,25 @@ function projectMap(mapPoints, amrs, running, bounds, width, height, pad = MAP_P
   return { points, amrs: markers, routes };
 }
 
-function MapMarker({ amr }) {
+function MapMarker({ amr, lampMarks }) {
+  const id = String(amr.id || "").trim();
+  const mark = lampMarks?.get?.(id) || "";
   return (
     <div
-      className="mon-amr"
+      className={"mon-amr" + (mark === "on" ? " is-on" : mark === "off" ? " is-off" : "")}
       style={{ left: amr.sx, top: amr.sy }}
       title={`${amr.name || amr.id} (${amr.x}, ${amr.y})`}
     >
       <img className="mon-amr-icon" src={agvIcon} alt="" style={{ transform: `rotate(${amr.theta}rad)` }} />
-      <span className="mon-amr-name">{amr.name || amr.id}</span>
+      <span className="mon-amr-tag">
+        <span className="mon-amr-kicker">AMR</span>
+        <span className="mon-amr-num">{amrBadgeNumber(amr)}</span>
+      </span>
     </div>
   );
 }
 
-function MapScene({ scene, width, height, showLabels, pointWord, floatMarkers }) {
+function MapScene({ scene, width, height, showLabels, pointWord, floatMarkers, lampMarks }) {
   return (
     <>
       <div className="mon-map-clip">
@@ -2269,9 +2294,9 @@ function MapScene({ scene, width, height, showLabels, pointWord, floatMarkers })
             ))}
           </svg>
         ) : null}
-        {floatMarkers ? null : scene.amrs.map((amr) => <MapMarker key={amr.id} amr={amr} />)}
+        {floatMarkers ? null : scene.amrs.map((amr) => <MapMarker key={amr.id} amr={amr} lampMarks={lampMarks} />)}
       </div>
-      {floatMarkers ? scene.amrs.map((amr) => <MapMarker key={amr.id} amr={amr} />) : null}
+      {floatMarkers ? scene.amrs.map((amr) => <MapMarker key={amr.id} amr={amr} lampMarks={lampMarks} />) : null}
     </>
   );
 }
@@ -2406,6 +2431,7 @@ function WidgetBody({
   mapPoints = [],
   cropping = false,
   cropPreview = null,
+  lampMarks = null,
 }) {
   const { t } = usePrefs();
   if (widget.kind === "map") {
@@ -2428,6 +2454,7 @@ function WidgetBody({
           showLabels={widget.showPointLabels !== false}
           pointWord={t("mon.point")}
           floatMarkers={false}
+          lampMarks={lampMarks}
         />
         {dragging ? <CropRect box={cropPreview} active /> : null}
         {widget.showMapName !== false && String(widget.text || "").trim() ? (
@@ -4434,6 +4461,7 @@ export function MonitorWorkspace({
   const mapW = board.custom ? board.w : autoBoard.w;
   const mapH = board.custom ? board.h : autoBoard.h;
   const frameBounds = cropping ? liveBounds : shownBounds || liveBounds;
+  const lampMarks = amrLampMarks(widgets, running, ioStatus, windows, programs, amrs, conWindowRows);
   const boardScene = projectMap(mapPoints, amrs, running, frameBounds, mapW, mapH);
   const boardCropOutline =
     cropping && !cropTargetId && !(cropPreview && !cropPreview.id)
@@ -5042,6 +5070,7 @@ export function MonitorWorkspace({
               showLabels={showPointLabels}
               pointWord={t("mon.point")}
               floatMarkers
+              lampMarks={lampMarks}
             />
             <CropRect box={boardCropOutline} />
             {cropPreview && !cropPreview.id ? <CropRect box={cropPreview} active /> : null}
@@ -5169,6 +5198,7 @@ export function MonitorWorkspace({
                   mapPoints={mapPoints}
                   cropping={cropping}
                   cropPreview={cropPreview}
+                  lampMarks={lampMarks}
                   onSetOn={(on) => {
                     if (lockThis) return;
                     setButtonOn(widget, on);
