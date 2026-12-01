@@ -35,6 +35,17 @@ function loadEnvFile(filePath, { override = false } = {}) {
 loadEnvFile(path.join(repoRoot, ".env"));
 loadEnvFile(path.join(backendRoot, ".env"), { override: true });
 
+function resolveControlAmrLogsDirs() {
+  const raw = String(process.env.CONTROL_AMR_LOGS_DIR || "").trim();
+  const fromEnv = raw
+    .split(/[,;]/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => path.resolve(part));
+  if (fromEnv.length) return fromEnv;
+  return [path.resolve(repoRoot, "..", "Control AMR", "logs")];
+}
+
 export const env = {
   host: process.env.HOST || "0.0.0.0",
   port: Number(process.env.PORT || 4000),
@@ -46,4 +57,5 @@ export const env = {
     password: process.env.DB_PASSWORD || "123456",
     database: process.env.DB_NAME || "ai_amr",
   },
+  controlAmrLogsDirs: resolveControlAmrLogsDirs(),
 };

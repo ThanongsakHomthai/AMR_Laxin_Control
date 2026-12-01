@@ -1438,6 +1438,7 @@ html[data-theme="light"] .logs-window.is-on {
   border-color: rgba(77, 85, 243, 0.28);
 }
 
+html[data-theme="light"] .logs-export-card,
 html[data-theme="light"] .logs-table-wrap,
 html[data-theme="light"] .settings-group,
 html[data-theme="light"] .auto-locked-window,
@@ -1476,6 +1477,7 @@ html[data-theme="light"] .canvas-viewport {
   box-shadow: none;
 }
 
+html[data-theme="light"] .logs-export-card,
 html[data-theme="light"] .logs-table-wrap {
   background: #fff;
   border-color: transparent;
@@ -6790,6 +6792,72 @@ html[data-theme="light"] .mon-shape-head {
   justify-content: space-between;
   gap: 12px;
   flex-shrink: 0;
+}
+
+.logs-tools-export {
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+
+.logs-pickers {
+  display: flex;
+  flex: 1 1 420px;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.logs-picker {
+  flex: 1 1 220px;
+  max-width: 360px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.logs-picker-label {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-2);
+}
+
+.logs-export-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  padding: 16px;
+  overflow: hidden;
+}
+
+.logs-export-head {
+  flex: 0 0 auto;
+}
+
+.logs-export-summary {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+
+.logs-export-view {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--surface);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre;
 }
 
 .logs-windows {

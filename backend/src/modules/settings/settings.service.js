@@ -5,9 +5,9 @@ import { createSingleFlight } from "../../store/asyncGate.js";
 export const SETTING_DEFS = [
   {
     key: "rcs_base_url",
-    value: "http://172.29.28.201:4333/api",
+    value: "http://host.docker.internal:4333/api",
     label: "RCS URL",
-    hint: "เช่น http://172.29.28.201:4333/api",
+    hint: "บน Ubuntu ใช้ http://host.docker.internal:4333/api (ไม่พึ่ง IP แลน) — อย่าใช้ 127.0.0.1",
     group_name: "RCS / AMR",
     value_type: "url",
     sort_order: 10,
@@ -161,6 +161,27 @@ async function ensureSettingRows(db) {
      WHERE setting_key = 'demo_user'`,
     ["ชื่อผู้ใช้ admin", "บัญชีนี้เห็นทุกเมนู · เข้าด้วย user เพื่อดูเฉพาะ Monitor"]
   );
+  // Migrate known-bad RCS URL defaults so new/updated installs do not depend on LAN IP.
+  const rcsDef = SETTING_DEFS.find((item) => item.key === "rcs_base_url");
+  if (rcsDef) {
+    await db.query(
+      `UPDATE amr_settings
+       SET label = ?, hint = ?
+       WHERE setting_key = 'rcs_base_url'`,
+      [rcsDef.label, rcsDef.hint]
+    );
+    await db.query(
+      `UPDATE amr_settings
+       SET setting_value = ?
+       WHERE setting_key = 'rcs_base_url'
+         AND (
+           setting_value = ''
+           OR setting_value LIKE '%127.0.0.1%'
+           OR setting_value LIKE '%172.29.28.201%'
+         )`,
+      [rcsDef.value]
+    );
+  }
 }
 
 function rowsToMap(rows) {
@@ -217,7 +238,7 @@ export async function getNumberSetting(key, fallback = 0) {
 export async function getRcsConfig() {
   const map = await getAppSettingsMap();
   return {
-    baseUrl: String(map.rcs_base_url || "http://172.29.28.201:4333/api").replace(/\/$/, ""),
+    baseUrl: String(map.rcs_base_url || "http://host.docker.internal:4333/api").replace(/\/$/, ""),
     token: String(map.rcs_token || "admin123"),
     name: String(map.rcs_name || "lx-script"),
   };

@@ -12,15 +12,23 @@ function withQuery(path, params) {
   return qs ? `${path}?${qs}` : path;
 }
 
-export function getOrderLogs({ window = "", limit = 50, offset = 0 } = {}) {
-  return api(withQuery(API_PATHS.logsOrders, { window, limit, offset }));
+export function listLogFiles() {
+  return api(API_PATHS.logsFiles);
 }
 
-export function getBatteryLogs({ limit = 50, offset = 0 } = {}) {
-  return api(withQuery(API_PATHS.logsBattery, { limit, offset }));
+export function getLogContent({ name = "", date = "" } = {}) {
+  return api(withQuery(API_PATHS.logsContent, { name, date }));
 }
 
-export async function downloadLogsCsv(path, fallbackName) {
+export function listBatteryLogs() {
+  return api(API_PATHS.logsBattery);
+}
+
+export function getBatteryLogContent({ amrId = "", date = "" } = {}) {
+  return api(withQuery(API_PATHS.logsBatteryContent, { amrId, date }));
+}
+
+export async function downloadLogsFile(path, fallbackName) {
   const headers = {};
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;

@@ -1385,7 +1385,7 @@ export async function logAmrBattery(amrs = []) {
 
   if (Date.now() - batteryPruneAt >= BATTERY_PRUNE_GAP_MS) {
     batteryPruneAt = Date.now();
-    await db.query(`DELETE FROM amr_battery_log WHERE logged_at < DATE_SUB(NOW(), INTERVAL 1 MONTH)`);
+    await db.query(`DELETE FROM amr_battery_log WHERE logged_at < DATE_SUB(NOW(), INTERVAL 7 DAY)`);
   }
   return rows.length;
 }

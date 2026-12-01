@@ -1,25 +1,24 @@
 import * as logsService from "./logs.service.js";
 
-export async function listOrders(req, res, next) {
+export async function listFiles(req, res, next) {
   try {
-    res.json(await logsService.listOrderLogs(req.query || {}));
+    res.json(await logsService.listFileLogs());
   } catch (err) {
     next(err);
   }
 }
 
-export async function listBattery(req, res, next) {
+export async function readContent(req, res, next) {
   try {
-    res.json(await logsService.listBatteryLogs(req.query || {}));
+    res.json(await logsService.readFileContent(req.query || {}));
   } catch (err) {
     next(err);
   }
 }
 
-export async function exportOrders(req, res, next) {
+export async function exportFile(req, res, next) {
   try {
-    await logsService.writeOrderCsv(res, req.query || {});
-    res.end();
+    await logsService.writeFileExport(res, req.query || {});
   } catch (err) {
     if (res.headersSent) {
       res.end();
@@ -29,9 +28,25 @@ export async function exportOrders(req, res, next) {
   }
 }
 
+export async function listBattery(req, res, next) {
+  try {
+    res.json(await logsService.listBatteryLogs());
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function readBatteryContent(req, res, next) {
+  try {
+    res.json(await logsService.readBatteryContent(req.query || {}));
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function exportBattery(req, res, next) {
   try {
-    await logsService.writeBatteryCsv(res, req.query || {});
+    await logsService.writeBatteryExport(res, req.query || {});
     res.end();
   } catch (err) {
     if (res.headersSent) {

@@ -1,63 +1,81 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import csvIcon from "@/assets/icons/csv.png";
 import { FilterSelect } from "@/components/FilterSelect.jsx";
 import { API_PATHS } from "@/constants/api.js";
-import { downloadLogsCsv, getBatteryLogs, getOrderLogs } from "@/services/logsService.js";
+import {
+  downloadLogsFile,
+  getBatteryLogContent,
+  getLogContent,
+  listBatteryLogs,
+  listLogFiles,
+} from "@/services/logsService.js";
 import { usePrefs } from "@/hooks/usePrefs.js";
 
-const PAGE_SIZE = 50;
-
-function pad2(value) {
-  return String(value).padStart(2, "0");
-}
-
-function formatStamp(value) {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  return `${pad2(date.getDate())}/${pad2(date.getMonth() + 1)}/${pad2(date.getFullYear() % 100)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+function formatBytes(value) {
+  const size = Number(value) || 0;
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export function Logs() {
-  const { t, locale } = usePrefs();
-  const [tab, setTab] = useState("order");
-  const [windowName, setWindowName] = useState("");
-  const [windows, setWindows] = useState([]);
-  const [items, setItems] = useState([]);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
+  const { t } = usePrefs();
+  const [source, setSource] = useState("file");
+  const [files, setFiles] = useState([]);
+  const [amrs, setAmrs] = useState([]);
+  const [name, setName] = useState("");
+  const [amrId, setAmrId] = useState("");
+  const [date, setDate] = useState("");
   const [loading, setLoading] = useState(true);
+  const [contentLoading, setContentLoading] = useState(false);
+  const [content, setContent] = useState("");
+  const [contentMeta, setContentMeta] = useState(null);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
 
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const isFile = source === "file";
+  const selectedFile = useMemo(() => files.find((item) => item.name === name) || null, [files, name]);
+  const selectedAmr = useMemo(() => amrs.find((item) => item.amrId === amrId) || null, [amrs, amrId]);
+  const dates = isFile ? selectedFile?.dates || [] : selectedAmr?.dates || [];
+  const selectedDate = dates.find((item) => item.date === date) || null;
+  const canExport = isFile ? Boolean(name && date) : Boolean(amrId && date);
 
   useEffect(() => {
     let alive = true;
     setLoading(true);
     setError("");
-    const offset = (page - 1) * PAGE_SIZE;
-    const request =
-      tab === "battery"
-        ? getBatteryLogs({ limit: PAGE_SIZE, offset })
-        : getOrderLogs({ window: windowName, limit: PAGE_SIZE, offset });
+    setContent("");
+    setContentMeta(null);
 
+    const request = isFile ? listLogFiles() : listBatteryLogs();
     request
       .then((data) => {
         if (!alive) return;
-        if (tab === "order") {
-          const nextWindows = Array.isArray(data?.windows) ? data.windows : [];
-          setWindows(nextWindows);
-          const nextWindow = String(data?.window || nextWindows[0]?.name || "");
-          if (!windowName && nextWindow) setWindowName(nextWindow);
+        if (isFile) {
+          const nextFiles = Array.isArray(data?.files) ? data.files : [];
+          setFiles(nextFiles);
+          setAmrs([]);
+          const first = nextFiles[0];
+          setName(first?.name || "");
+          setAmrId("");
+          setDate(first?.dates?.[0]?.date || "");
+        } else {
+          const nextAmrs = Array.isArray(data?.amrs) ? data.amrs : [];
+          setAmrs(nextAmrs);
+          setFiles([]);
+          const first = nextAmrs[0];
+          setAmrId(first?.amrId || "");
+          setName("");
+          setDate(first?.dates?.[0]?.date || "");
         }
-        setItems(Array.isArray(data?.items) ? data.items : []);
-        setTotal(Number(data?.total) || 0);
       })
       .catch((err) => {
         if (!alive) return;
-        setItems([]);
-        setTotal(0);
+        setFiles([]);
+        setAmrs([]);
+        setName("");
+        setAmrId("");
+        setDate("");
         setError(err.message);
       })
       .finally(() => {
@@ -67,34 +85,113 @@ export function Logs() {
     return () => {
       alive = false;
     };
-  }, [tab, windowName, page]);
+  }, [isFile]);
 
-  function selectTab(next) {
-    setTab(next);
-    setPage(1);
-    setItems([]);
+  useEffect(() => {
+    const selected = isFile ? selectedFile : selectedAmr;
+    if (!selected) {
+      if (date) setDate("");
+      return;
+    }
+    if (!dates.some((item) => item.date === date)) {
+      setDate(dates[0]?.date || "");
+    }
+  }, [isFile, selectedFile, selectedAmr, dates, date]);
+
+  useEffect(() => {
+    if (isFile) {
+      if (!name || !date) {
+        setContent("");
+        setContentMeta(null);
+        setContentLoading(false);
+        return;
+      }
+    } else if (!amrId || !date) {
+      setContent("");
+      setContentMeta(null);
+      setContentLoading(false);
+      return;
+    }
+
+    let alive = true;
+    setContentLoading(true);
+    setContent("");
+    setContentMeta(null);
     setError("");
+
+    const request = isFile
+      ? getLogContent({ name, date })
+      : getBatteryLogContent({ amrId, date });
+
+    request
+      .then((data) => {
+        if (!alive) return;
+        setContent(String(data?.content || ""));
+        if (isFile) {
+          setContentMeta({
+            fileName: String(data?.fileName || `${name}_${date}.txt`),
+            size: Number(data?.size) || 0,
+            truncated: Boolean(data?.truncated),
+            count: 0,
+          });
+        } else {
+          setContentMeta({
+            fileName: String(data?.fileName || `battery-${amrId}_${date}.csv`),
+            size: 0,
+            truncated: Boolean(data?.truncated),
+            count: Number(data?.count) || 0,
+            amrName: String(data?.amrName || "").trim(),
+          });
+        }
+      })
+      .catch((err) => {
+        if (!alive) return;
+        setContent("");
+        setContentMeta(null);
+        setError(err.message);
+      })
+      .finally(() => {
+        if (alive) setContentLoading(false);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [isFile, name, amrId, date]);
+
+  function selectSource(next) {
+    if (next === source) return;
+    setSource(next);
   }
 
-  function selectWindow(name) {
-    if (name === windowName) return;
-    setWindowName(name);
-    setPage(1);
+  function selectName(next) {
+    if (next === name) return;
+    setName(next);
+    const group = files.find((item) => item.name === next);
+    setDate(group?.dates?.[0]?.date || "");
   }
 
-  async function exportCsv() {
-    if (exporting || total === 0) return;
-    if (tab === "order" && !windowName) return;
+  function selectAmr(next) {
+    if (next === amrId) return;
+    setAmrId(next);
+    const group = amrs.find((item) => item.amrId === next);
+    setDate(group?.dates?.[0]?.date || "");
+  }
+
+  async function exportFile() {
+    if (exporting || !canExport) return;
     setExporting(true);
     setError("");
     try {
-      const lang = locale === "en" ? "en" : "th";
-      if (tab === "battery") {
-        const query = new URLSearchParams({ lang });
-        await downloadLogsCsv(`${API_PATHS.logsBatteryCsv}?${query}`, "monitor-battery.csv");
+      if (isFile) {
+        const query = new URLSearchParams({ name, date });
+        await downloadLogsFile(`${API_PATHS.logsExport}?${query}`, `${name}_${date}.txt`);
       } else {
-        const query = new URLSearchParams({ window: windowName, lang });
-        await downloadLogsCsv(`${API_PATHS.logsOrdersCsv}?${query}`, "monitor-order.csv");
+        const query = new URLSearchParams({ amrId, date });
+        await downloadLogsFile(
+          `${API_PATHS.logsBatteryExport}?${query}`,
+          `battery-${amrId}_${date}.csv`
+        );
       }
     } catch (err) {
       setError(err.message);
@@ -102,6 +199,9 @@ export function Logs() {
       setExporting(false);
     }
   }
+
+  const emptyList = isFile ? t("logs.emptyFiles") : t("logs.emptyBattery");
+  const emptyDates = isFile ? t("logs.emptyDates") : t("logs.emptyBatteryDates");
 
   return (
     <section className="page-view logs-page">
@@ -116,50 +216,80 @@ export function Logs() {
         <div className="logs-tabs" role="tablist">
           <button
             type="button"
-            className={"logs-tab" + (tab === "order" ? " is-on" : "")}
-            onClick={() => selectTab("order")}
+            className={"logs-tab" + (isFile ? " is-on" : "")}
+            onClick={() => selectSource("file")}
           >
-            {t("logs.order")}
+            {t("logs.tabFile")}
           </button>
           <button
             type="button"
-            className={"logs-tab" + (tab === "battery" ? " is-on" : "")}
-            onClick={() => selectTab("battery")}
+            className={"logs-tab" + (!isFile ? " is-on" : "")}
+            onClick={() => selectSource("battery")}
           >
-            {t("logs.battery")}
+            {t("logs.tabBattery")}
           </button>
         </div>
 
-        <div className="logs-tools">
-          {tab === "order" ? (
-            <div className="logs-windows">
-              {windows.length ? (
+        <div className="logs-tools logs-tools-export">
+          <div className="logs-pickers">
+            <div className="logs-picker">
+              <label className="logs-picker-label">
+                {isFile ? t("logs.fileName") : t("logs.amrId")}
+              </label>
+              {(isFile ? files.length : amrs.length) ? (
                 <FilterSelect
-                  value={windowName}
-                  placeholder={t("logs.windowPh")}
+                  value={isFile ? name : amrId}
+                  placeholder={isFile ? t("logs.fileNamePh") : t("logs.amrIdPh")}
                   menuClassName="logs-window-menu"
-                  options={[...windows]
-                    .map((item) => {
-                      const key = item.name || t("logs.noWindow");
-                      const shown = String(item.windowName || "").trim();
-                      const title = shown && shown !== item.name ? `${key} · ${shown}` : key;
-                      return { value: item.name, label: `${title} · ${item.count}` };
-                    })
-                    .sort((a, b) => a.label.localeCompare(b.label, locale, { numeric: true, sensitivity: "base" }))}
-                  onChange={selectWindow}
+                  options={
+                    isFile
+                      ? files.map((item) => ({
+                          value: item.name,
+                          label: `${item.name} · ${item.dates?.length || 0}`,
+                        }))
+                      : amrs.map((item) => {
+                          const title = item.amrName && item.amrName !== item.amrId
+                            ? `${item.amrId} · ${item.amrName}`
+                            : item.amrId;
+                          return {
+                            value: item.amrId,
+                            label: `${title} · ${item.count || 0}`,
+                          };
+                        })
+                  }
+                  onChange={isFile ? selectName : selectAmr}
                 />
               ) : (
-                <p className="section-help">{loading ? t("common.loading") : t("logs.emptyWindows")}</p>
+                <p className="section-help">{loading ? t("common.loading") : emptyList}</p>
               )}
             </div>
-          ) : (
-            <span />
-          )}
+            <div className="logs-picker">
+              <label className="logs-picker-label">
+                {isFile ? t("logs.fileDate") : t("logs.batteryDate")}
+              </label>
+              {dates.length ? (
+                <FilterSelect
+                  value={date}
+                  placeholder={isFile ? t("logs.fileDatePh") : t("logs.batteryDatePh")}
+                  menuClassName="logs-window-menu"
+                  options={dates.map((item) => ({
+                    value: item.date,
+                    label: isFile
+                      ? `${item.date} · ${formatBytes(item.size)}`
+                      : `${item.date} · ${item.count || 0}`,
+                  }))}
+                  onChange={setDate}
+                />
+              ) : (
+                <p className="section-help">{loading ? t("common.loading") : emptyDates}</p>
+              )}
+            </div>
+          </div>
           <button
             className="btn btn-ghost toolbar-icon-btn logs-export"
             type="button"
-            disabled={exporting || loading || total === 0 || (tab === "order" && !windowName)}
-            onClick={exportCsv}
+            disabled={exporting || loading || !canExport}
+            onClick={exportFile}
           >
             <img className="logs-csv-icon" src={csvIcon} alt="" />
             {exporting ? t("logs.exporting") : t("logs.export")}
@@ -168,72 +298,49 @@ export function Logs() {
 
         {error ? <p className="login-error show">{error}</p> : null}
 
-        <div className="logs-table-wrap">
+        <div className="logs-export-card">
           {loading ? (
             <p className="section-help">{t("common.loading")}</p>
-          ) : items.length === 0 ? (
-            <p className="section-help">{t("logs.empty")}</p>
-          ) : tab === "order" ? (
-            <table className="logs-table">
-              <thead>
-                <tr>
-                  <th>{t("logs.col.created")}</th>
-                  <th>{t("logs.col.window")}</th>
-                  <th>{t("logs.col.windowName")}</th>
-                  <th>{t("field.amr")}</th>
-                  <th>{t("logs.col.kind")}</th>
-                  <th>{t("logs.col.source")}</th>
-                  <th>{t("logs.col.message")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((row) => (
-                  <tr key={row.id}>
-                    <td>{formatStamp(row.createdAt)}</td>
-                    <td>{row.windowKey || "—"}</td>
-                    <td>{row.windowName || "—"}</td>
-                    <td>{row.amrId || "—"}</td>
-                    <td>{row.kind || "—"}</td>
-                    <td>{row.source || "—"}</td>
-                    <td className="logs-message">{row.message || "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          ) : !(isFile ? files.length : amrs.length) ? (
+            <p className="section-help">{emptyList}</p>
+          ) : !selectedDate ? (
+            <p className="section-help">{t("logs.pickFile")}</p>
           ) : (
-            <table className="logs-table">
-              <thead>
-                <tr>
-                  <th>{t("logs.col.time")}</th>
-                  <th>{t("field.amr")}</th>
-                  <th>{t("logs.col.vehicle")}</th>
-                  <th>{t("logs.col.battery")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((row) => (
-                  <tr key={row.id}>
-                    <td>{formatStamp(row.loggedAt)}</td>
-                    <td>{row.amrId || "—"}</td>
-                    <td>{row.amrName || "—"}</td>
-                    <td>{Number.isFinite(row.battery) ? `${row.battery.toFixed(1)}%` : "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <>
+              <div className="logs-export-head">
+                <p className="logs-export-summary">
+                  <strong>
+                    {contentMeta?.fileName ||
+                      (isFile
+                        ? selectedDate.fileName
+                        : `battery-${amrId}_${date}.csv`)}
+                  </strong>
+                </p>
+                <p className="section-help">
+                  {isFile
+                    ? t("logs.exportHint", {
+                        name,
+                        date,
+                        size: formatBytes(contentMeta?.size ?? selectedDate.size),
+                      })
+                    : t("logs.batteryHint", {
+                        amrId,
+                        name: contentMeta?.amrName || selectedAmr?.amrName || amrId,
+                        date,
+                        count: contentMeta?.count ?? selectedDate.count ?? 0,
+                      })}
+                  {contentMeta?.truncated ? ` · ${t("logs.truncated")}` : ""}
+                </p>
+              </div>
+              {contentLoading ? (
+                <p className="section-help">{t("common.loading")}</p>
+              ) : content ? (
+                <pre className="logs-export-view">{content}</pre>
+              ) : (
+                <p className="section-help">{t("logs.emptyContent")}</p>
+              )}
+            </>
           )}
-        </div>
-
-        <div className="logs-pager">
-          <button type="button" disabled={page <= 1} onClick={() => setPage((n) => Math.max(1, n - 1))}>
-            {t("logs.prev")}
-          </button>
-          <span>
-            {t("logs.page", { page, pages, total })}
-          </span>
-          <button type="button" disabled={page >= pages} onClick={() => setPage((n) => Math.min(pages, n + 1))}>
-            {t("logs.next")}
-          </button>
         </div>
       </div>
     </section>

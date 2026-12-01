@@ -1,6 +1,11 @@
 # ชุดนี้เป็นของ Marco/Web เท่านั้น
 # ห้ามรวม RCS / MySQL :3306 / mysql-ait เข้า compose นี้
 # ใช้รูปแบบที่ docker-compose ตัวเก่าบน Ubuntu รับได้
+#
+# Monitor logs (ไฟล์ txt ของ Control AMR):
+#   ค่าเริ่มต้น mount ชี้ path โรงงาน Ubuntu
+#   Windows Docker: ใส่ใน .env
+#     CONTROL_AMR_LOGS_HOST=../Control AMR/logs
 version: "3.8"
 
 services:
@@ -12,10 +17,13 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      CONTROL_AMR_LOGS_DIR: /control-amr-logs
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./backend/data:/app/backend/data
+      - ${CONTROL_AMR_LOGS_HOST:-/home/rcs-user/deploy/control-amr/logs}:/control-amr-logs:ro
     expose:
       - "4000"
     networks:
